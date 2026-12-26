@@ -1,0 +1,14 @@
+bin/
+lists/
+strategies/
+backups/
+logs/
+state/
+tmp/
+lua/blobs.lua
+lua/quic-upgrade.lua
+lua/wssize-compensate.lua
+lua/wssize-retry.lua
+lua/zapret-*.lua
+*.log
+*.zip
