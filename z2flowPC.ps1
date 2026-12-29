@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    z2flowPC v1.0.0 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
+    z2flowPC v1.2.0 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
     Repository: https://github.com/RiderFyCfy/z2flowPC
 .DESCRIPTION
     Полнофункциональный консольный менеджер zapret2 (winws2.exe) для Windows 10/11
@@ -52,7 +52,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyCon
 # ==============================================================================
 # CONSTANTS & PATHS
 # ==============================================================================
-$script:Z2FLOWPC_VERSION  = "1.1.0"
+$script:Z2FLOWPC_VERSION  = "1.2.0"
 $script:SELF_REPO_RAW     = "https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main"
 $script:SELF_REPO_URL     = "https://github.com/RiderFyCfy/z2flowPC"
 $script:USER_EXCLUDE_URL  = "https://raw.githubusercontent.com/RiderFyCfy/z2flow/refs/heads/main/zapret-hosts-user-exclude.txt"
@@ -100,7 +100,8 @@ $script:Settings = [ordered]@{
     GameUdpRange         = "1024-65535"
     GameUdpStrategy      = "flowseal"    # flowseal | quic_ttl3 | stun_d2
     IpsetMode            = "any"         # any | loaded | none
-    YoutubeWsMode        = "multidisorder" # multidisorder | multisplit | hostfakesplit | ws-hfs | ws-disorder | ws-disorder2 | ws-fake | disabled
+    YoutubeWsMode        = "multisplit"  # multisplit | multidisorder | hostfakesplit | ws-hfs | ws-disorder | ws-disorder2 | ws-fake | disabled
+    StripIpIdZero        = $true         # автоматически убирать :ip_id=zero во всех --lua-desync (защита от ТСПУ)
     TtlMode              = "off"         # off | ttl5 | autottl | custom
     TtlCustom            = 5
     AutoCheckUpdates     = $true
@@ -1267,8 +1268,12 @@ function Convert-BatToWinws2Args {
 
         if ($line -eq "%YoutubeWSProfile%") {
             foreach ($t in $ywsProfileTokens) {
-                $outTokens.Add($t)
-                if ($t -like '--name=*') { $profileCount++ }
+                $tOut = $t
+                if ($script:Settings.StripIpIdZero -and $tOut -match '^--lua-desync=') {
+                    $tOut = ($tOut -replace ':ip_id=zero', '' -replace 'ip_id=zero:', '')
+                }
+                $outTokens.Add($tOut)
+                if ($tOut -like '--name=*') { $profileCount++ }
             }
             $proto = "tcp"; $curName = ""; $seenExcl.Clear(); $seenImport.Clear()
             continue
@@ -1290,7 +1295,12 @@ function Convert-BatToWinws2Args {
             if ($tok -match '^--wf-(tcp|udp|l3|raw)') { continue }
 
             if ($tok -eq "--new") {
-                if ($inDtls) { & $flushDomainTls }
+                # Strip :ip_id=zero when ISP IP-ID=0 filtering protection is enabled
+            if ($script:Settings.StripIpIdZero -and $tok -match '^--lua-desync=') {
+                $tok = ($tok -replace ':ip_id=zero', '' -replace 'ip_id=zero:', '')
+            }
+
+            if ($inDtls) { & $flushDomainTls }
                 $proto = "tcp"; $curName = ""; $seenExcl.Clear(); $seenImport.Clear()
                 $outTokens.Add("--new")
                 continue
@@ -1313,7 +1323,12 @@ function Convert-BatToWinws2Args {
             }
 
             if ($tok -match '^--name=(.+)$') {
-                if ($inDtls) { & $flushDomainTls }
+                # Strip :ip_id=zero when ISP IP-ID=0 filtering protection is enabled
+            if ($script:Settings.StripIpIdZero -and $tok -match '^--lua-desync=') {
+                $tok = ($tok -replace ':ip_id=zero', '' -replace 'ip_id=zero:', '')
+            }
+
+            if ($inDtls) { & $flushDomainTls }
                 $nm = ($Matches[1] -replace '[^A-Za-z0-9_.\-]', '_')
                 $curName = $nm
 
@@ -1391,6 +1406,11 @@ function Convert-BatToWinws2Args {
                         else { $tok = "${tok}:ip_autottl=-2,3-20" }
                     }
                 }
+            }
+
+            # Strip :ip_id=zero when ISP IP-ID=0 filtering protection is enabled
+            if ($script:Settings.StripIpIdZero -and $tok -match '^--lua-desync=') {
+                $tok = ($tok -replace ':ip_id=zero', '' -replace 'ip_id=zero:', '')
             }
 
             if ($inDtls) {
@@ -1623,8 +1643,21 @@ function Test-TcpPortConnect {
 }
 
 # ==============================================================================
-# BENCHMARK ENGINE & HYBRID STRATEGY BUILDER (9 TARGETS + 3 GROUPS)
+# BENCHMARK ENGINE & HYBRID STRATEGY BUILDER (11 TARGETS: +VIDEO +UDP)
 # ==============================================================================
+$script:BenchGgcHost = ""
+
+function Initialize-BenchGgcHost {
+    if ($script:BenchGgcHost) { return $script:BenchGgcHost }
+    $ggcs = Get-LiveGgcHosts
+    if ($ggcs -and $ggcs.Count -gt 0) {
+        $script:BenchGgcHost = $ggcs[0]
+    } else {
+        $script:BenchGgcHost = "rr1---sn-4g5ednsz.googlevideo.com"
+    }
+    return $script:BenchGgcHost
+}
+
 function Invoke-EvaluateStrategy {
     param([string]$StratName)
     $ok = 0; $totalMs = 0
@@ -1632,21 +1665,30 @@ function Invoke-EvaluateStrategy {
     $dcOk = 0; $dcMs = 0
     $wbOk = 0; $wbMs = 0
     $det = New-Object System.Collections.Generic.List[string]
+    $ggc = Initialize-BenchGgcHost
 
     $tests = @(
-        @{ Tag="YT";  Grp="yt"; Url="https://www.youtube.com"; Min=10000 },
-        @{ Tag="IMG"; Grp="yt"; Url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"; Min=1000 },
-        @{ Tag="DC";  Grp="dc"; Url="https://discord.com"; Min=10000 },
-        @{ Tag="CDN"; Grp="dc"; Url="https://cdn.discordapp.com"; Min=0 },
-        @{ Tag="FIL"; Grp="dc"; Url="https://discord-attachments-uploads-prd.storage.googleapis.com"; Min=0 },
-        @{ Tag="CF";  Grp="wb"; Url="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"; Min=80000 },
-        @{ Tag="PW";  Grp="wb"; Url="https://portwatch-vi.xyz/"; Min=25000 },
-        @{ Tag="EU";  Grp="wb"; Url="https://fsn1-speed.hetzner.com/"; Min=100 },
-        @{ Tag="RU";  Grp="wb"; Url="https://ya.ru"; Min=0 }
+        @{ Tag="YT";  Grp="yt"; Kind="http"; Url="https://www.youtube.com"; Min=10000 },
+        @{ Tag="IMG"; Grp="yt"; Kind="http"; Url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"; Min=1000 },
+        @{ Tag="VID"; Grp="yt"; Kind="http"; Url="https://${ggc}/generate_204"; Min=0 },
+        @{ Tag="DC";  Grp="dc"; Kind="http"; Url="https://discord.com"; Min=10000 },
+        @{ Tag="CDN"; Grp="dc"; Kind="http"; Url="https://cdn.discordapp.com"; Min=0 },
+        @{ Tag="FIL"; Grp="dc"; Kind="http"; Url="https://discord-attachments-uploads-prd.storage.googleapis.com"; Min=0 },
+        @{ Tag="UDP"; Grp="dc"; Kind="udp";  Url=""; Min=0 },
+        @{ Tag="CF";  Grp="wb"; Kind="http"; Url="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"; Min=80000 },
+        @{ Tag="PW";  Grp="wb"; Kind="http"; Url="https://portwatch-vi.xyz/"; Min=25000 },
+        @{ Tag="EU";  Grp="wb"; Kind="http"; Url="https://fsn1-speed.hetzner.com/"; Min=100 },
+        @{ Tag="RU";  Grp="wb"; Kind="http"; Url="https://ya.ru"; Min=0 }
     )
 
     foreach ($t in $tests) {
-        $r = Test-OneUrl -Url $t.Url -MinBytes $t.Min -TimeoutSec 4
+        if ($t.Kind -eq "udp") {
+            $r = Test-UdpStunAny
+            $failPen = 2000
+        } else {
+            $r = Test-OneUrl -Url $t.Url -MinBytes $t.Min -TimeoutSec 4
+            $failPen = 4000
+        }
         if ($r.Ok) {
             $ok++; $totalMs += $r.Ms; $det.Add("$($t.Tag)+")
             switch ($t.Grp) {
@@ -1655,19 +1697,19 @@ function Invoke-EvaluateStrategy {
                 "wb" { $wbOk++; $wbMs += $r.Ms }
             }
         } else {
-            $totalMs += 4000; $det.Add("$($t.Tag)-")
+            $totalMs += $failPen; $det.Add("$($t.Tag)-")
             switch ($t.Grp) {
-                "yt" { $ytMs += 4000 }
-                "dc" { $dcMs += 4000 }
-                "wb" { $wbMs += 4000 }
+                "yt" { $ytMs += $failPen }
+                "dc" { $dcMs += $failPen }
+                "wb" { $wbMs += $failPen }
             }
         }
     }
 
     $sortKey = ($ok * 1000000) - $totalMs
-    $color = if ($ok -ge 8) { "Green" } elseif ($ok -ge 6) { "Yellow" } else { "Red" }
+    $color = if ($ok -ge 10) { "Green" } elseif ($ok -ge 7) { "Yellow" } else { "Red" }
     Write-Host ("{0,-34} | " -f $StratName) -NoNewline
-    Write-Host ("{0} / 9  " -f $ok) -ForegroundColor $color -NoNewline
+    Write-Host ("{0,2} / 11 " -f $ok) -ForegroundColor $color -NoNewline
     Write-Host ("| {0,5}ms | {1}" -f $totalMs, ($det -join " "))
 
     return [PSCustomObject]@{
@@ -1862,23 +1904,26 @@ function Select-CategoryWinners {
     $wbWin = $valid | Sort-Object -Descending { $_.WbOk * 100000000L + $_.Score * 150000L - $_.WbMs * 100L } | Select-Object -First 1
 
     return [PSCustomObject]@{
-        YtStrat = $ytWin.Strat; YtInfo = "$($ytWin.YtOk)/2, $($ytWin.YtMs) мс, общий $($ytWin.Score)/9"
-        DcStrat = $dcWin.Strat; DcInfo = "$($dcWin.DcOk)/3, $($dcWin.DcMs) мс, общий $($dcWin.Score)/9"
-        WbStrat = $wbWin.Strat; WbInfo = "$($wbWin.WbOk)/4, $($wbWin.WbMs) мс, общий $($wbWin.Score)/9"
+        YtStrat = $ytWin.Strat; YtInfo = "$($ytWin.YtOk)/3, $($ytWin.YtMs) мс, общий $($ytWin.Score)/11"
+        DcStrat = $dcWin.Strat; DcInfo = "$($dcWin.DcOk)/4, $($dcWin.DcMs) мс, общий $($dcWin.Score)/11"
+        WbStrat = $wbWin.Strat; WbInfo = "$($wbWin.WbOk)/4, $($wbWin.WbMs) мс, общий $($wbWin.Score)/11"
     }
 }
 
 function Invoke-BenchBatch {
     param([string[]]$StratList)
     $results = New-Object System.Collections.Generic.List[object]
-    Write-Host "Цели (9 шт.): YT, IMG, Discord, CDN, Files, CF-87K, PortWatch, EU, Ya.ru" -ForegroundColor Cyan
-    Write-Host ("{0,-34} | {1,-6} | {2,-7} | {3}" -f "Стратегия", "Итог", "Время", "Детали")
-    Write-Host ("-" * 96)
+    $script:BenchGgcHost = ""
+    [void](Initialize-BenchGgcHost)
+    Write-Host "Цели (11 шт.): YT, IMG, VID(видео), DC, CDN, FIL, UDP(голос/игры), CF-87K, PW, EU, RU" -ForegroundColor Cyan
+    Write-Host "  Видеосервер YouTube (VID): $($script:BenchGgcHost)" -ForegroundColor DarkGray
+    Write-Host ("{0,-34} | {1,-7} | {2,-7} | {3}" -f "Стратегия", "Итог", "Время", "Детали")
+    Write-Host ("-" * 108)
 
     foreach ($st in $StratList) {
         if (-not (Start-Winws2Temporary -StratName $st)) {
             Write-Host ("{0,-34} | " -f $st) -NoNewline
-            Write-Host "CRASH  " -ForegroundColor Red -NoNewline
+            Write-Host "CRASH   " -ForegroundColor Red -NoNewline
             Write-Host "|       - | winws2.exe не запустился"
             $results.Add([PSCustomObject]@{ SortKey=-1; Score=0; TotalMs=99999; Strat=$st; Detail="CRASH"; YtOk=0; YtMs=9999; DcOk=0; DcMs=9999; WbOk=0; WbMs=9999; Crashed=$true })
             continue
@@ -1899,9 +1944,9 @@ function Invoke-AssembleAndTestHybrid {
 
     Write-Host ""
     Write-Host "=== СБОРКА ГИБРИДНОЙ СТРАТЕГИИ: $($script:HYBRID_STRAT_NAME) ===" -ForegroundColor Cyan
-    Write-Host ("  • YouTube и Google:          из {0,-32} [{1}]" -f $w.YtStrat, $w.YtInfo) -ForegroundColor Green
-    Write-Host ("  • Discord (Web/CDN/Голос):   из {0,-32} [{1}]" -f $w.DcStrat, $w.DcInfo) -ForegroundColor Green
-    Write-Host ("  • Сайты, CDN >16КБ, EU/Игры: из {0,-32} [{1}]" -f $w.WbStrat, $w.WbInfo) -ForegroundColor Green
+    Write-Host ("  • YouTube и видео (YT/IMG/VID): из {0,-32} [{1}]" -f $w.YtStrat, $w.YtInfo) -ForegroundColor Green
+    Write-Host ("  • Discord и голос (DC/CDN/UDP): из {0,-32} [{1}]" -f $w.DcStrat, $w.DcInfo) -ForegroundColor Green
+    Write-Host ("  • Сайты, CDN >16КБ, EU/Игры:    из {0,-32} [{1}]" -f $w.WbStrat, $w.WbInfo) -ForegroundColor Green
     Write-Host ""
 
     if (-not (New-HybridBat -YtStrat $w.YtStrat -DcStrat $w.DcStrat -WebStrat $w.WbStrat)) {
@@ -1909,7 +1954,7 @@ function Invoke-AssembleAndTestHybrid {
         return $false
     }
 
-    Write-Host "[*] Проверяю собранный гибрид на всех 9 целях..." -ForegroundColor Cyan
+    Write-Host "[*] Проверяю собранный гибрид на всех 11 целях (видео + UDP + сайты)..." -ForegroundColor Cyan
     if (-not (Start-Winws2Temporary -StratName $script:HYBRID_STRAT_NAME)) {
         Write-Host "[!] winws2.exe не запустился на гибридной стратегии." -ForegroundColor Red
         return $false
@@ -1918,9 +1963,9 @@ function Invoke-AssembleAndTestHybrid {
 
     # Self-healing if hybrid regressed below top single strategy
     if ($top -and $hr.Score -lt $top.Score) {
-        Write-Host "[*] Усиливаю просевший блок из '$($top.Strat)' ($($hr.Score)/9 -> $($top.Score)/9)..." -ForegroundColor Yellow
-        $yt = if ($hr.YtOk -lt 2) { $top.Strat } else { $w.YtStrat }
-        $dc = if ($hr.DcOk -lt 3) { $top.Strat } else { $w.DcStrat }
+        Write-Host "[*] Усиливаю просевший блок из '$($top.Strat)' ($($hr.Score)/11 -> $($top.Score)/11)..." -ForegroundColor Yellow
+        $yt = if ($hr.YtOk -lt 3) { $top.Strat } else { $w.YtStrat }
+        $dc = if ($hr.DcOk -lt 4) { $top.Strat } else { $w.DcStrat }
         $wb = if ($hr.WbOk -lt 4) { $top.Strat } else { $w.WbStrat }
         if ((New-HybridBat $yt $dc $wb) -and (Start-Winws2Temporary $script:HYBRID_STRAT_NAME)) {
             $hr = Invoke-EvaluateStrategy -StratName $script:HYBRID_STRAT_NAME
@@ -1932,7 +1977,7 @@ function Invoke-AssembleAndTestHybrid {
     }
 
     Write-Host ""
-    $yn = Read-Trimmed "Оставить активной собранную гибридную стратегию ($($hr.Score)/9, $($hr.TotalMs) мс)? [Y/n]: "
+    $yn = Read-Trimmed "Оставить активной собранную гибридную стратегию ($($hr.Score)/11, $($hr.TotalMs) мс)? [Y/n]: "
     if (Test-IsNo $yn) { return $false }
     return (Apply-Strategy -StratName $script:HYBRID_STRAT_NAME)
 }
@@ -2350,22 +2395,23 @@ function Invoke-AutoSetup {
     Write-Host "`n[2/4] Синхронизирую стратегии, листы, фейки и Lua Flowseal..." -ForegroundColor Cyan
     if (-not (Update-FlowsealAssets)) { return }
 
-    Write-Host "`n[3/4] Включаю TCP Timestamps и настраиваю оптимальные параметры (multidisorder, IPSet=any)..." -ForegroundColor Cyan
+    Write-Host "`n[3/4] Включаю TCP Timestamps и настраиваю оптимальные параметры (multisplit, без :ip_id=zero, IPSet=any)..." -ForegroundColor Cyan
     Enable-TcpTimestamps
     $script:Settings.IpsetMode = "any"
-    $script:Settings.YoutubeWsMode = "multidisorder"
+    $script:Settings.YoutubeWsMode = "multisplit"
+    $script:Settings.StripIpIdZero = $true
     $script:Settings.GameFilterMode = "all"
     $script:Settings.GameUdpStrategy = "flowseal"
     Save-Settings
     Apply-IpsetModeFile
 
-    Write-Host "`n[4/4] Подбираю лучшую стратегию (быстрый тест 8 стратегий + гибрид при необходимости)..." -ForegroundColor Cyan
+    Write-Host "`n[4/4] Подбираю лучшую стратегию (быстрый тест 8 стратегий по 11 целям: YouTube + видео + Discord + UDP + сайты)..." -ForegroundColor Cyan
     $quick = Get-QuickBenchList
     $sorted = Invoke-BenchBatch -StratList $quick
     $best = $sorted | Select-Object -First 1
 
-    if ($best -and $best.Score -lt 8) {
-        Write-Host "`n[*] В быстром наборе лучший результат $($best.Score)/9 — проверяю остальные стратегии..." -ForegroundColor Yellow
+    if ($best -and $best.Score -lt 10) {
+        Write-Host "`n[*] В быстром наборе лучший результат $($best.Score)/11 — проверяю остальные стратегии..." -ForegroundColor Yellow
         $rest = @(Get-SortedStrategies | Where-Object { $_ -like 'general*' -and ($quick -notcontains $_) })
         if ($rest.Count -gt 0) {
             $more = Invoke-BenchBatch -StratList $rest
@@ -2378,7 +2424,7 @@ function Invoke-AutoSetup {
     $chosenScore = if ($best) { $best.Score } else { 0 }
     $chosenMs = if ($best) { $best.TotalMs } else { 0 }
 
-    if ($chosenScore -lt 9) {
+    if ($chosenScore -lt 11) {
         $w = Select-CategoryWinners $sorted
         if ($w -and (New-HybridBat $w.YtStrat $w.DcStrat $w.WbStrat) -and (Start-Winws2Temporary $script:HYBRID_STRAT_NAME)) {
             Write-Host "`n[*] Проверяю собранный гибрид ($($script:HYBRID_STRAT_NAME))..." -ForegroundColor Cyan
@@ -2395,8 +2441,8 @@ function Invoke-AutoSetup {
     if (Apply-Strategy -StratName $chosen) {
         Write-Host "`n=== АВТОНАСТРОЙКА ЗАВЕРШЕНА ===" -ForegroundColor Green
         Write-Host "  zapret2:    $(Get-LocalZapret2Version)"
-        Write-Host "  Стратегия:  $chosen ($chosenScore/9, ${chosenMs} мс)"
-        Write-Host "  YouTube:    $($script:Settings.YoutubeWsMode) | GameFilter: $($script:Settings.GameFilterMode)"
+        Write-Host "  Стратегия:  $chosen ($chosenScore/11, ${chosenMs} мс)"
+        Write-Host "  YouTube:    $($script:Settings.YoutubeWsMode) | Без :ip_id=zero: ВКЛ | Игры: $($script:Settings.GameFilterMode)"
     }
 }
 
@@ -2475,7 +2521,7 @@ function Show-MenuBenchmark {
     if (-not (Ensure-AssetsPresent)) { Wait-Enter; return }
     $allGen = @(Get-SortedStrategies | Where-Object { $_ -like 'general*' })
 
-    Write-Host "=== ТЕСТ И РЕЙТИНГ СТРАТЕГИЙ FLOWSEAL ===`n" -ForegroundColor Cyan
+    Write-Host "=== ТЕСТ И РЕЙТИНГ СТРАТЕГИЙ FLOWSEAL (11 ЦЕЛЕЙ: ВИДЕО + UDP + САЙТЫ) ===`n" -ForegroundColor Cyan
     Write-Host "  1. Быстрый тест (8 популярных стратегий, ~1 мин)"
     Write-Host "  2. Полный тест ВСЕХ стратегий Flowseal ($($allGen.Count) шт., ~3-5 мин)"
     Write-Host "  0. Назад"
@@ -2496,19 +2542,19 @@ function Show-MenuBenchmark {
         $sorted = Invoke-BenchBatch -StratList $list
         Write-Host "`n=== РЕЙТИНГ СТРАТЕГИЙ (ЛУЧШИЕ СВЕРХУ) ===" -ForegroundColor Cyan
         foreach ($r in ($sorted | Select-Object -First 10)) {
-            Write-Host ("  {0}/9 ({1,5}ms)  {2,-34}  {3}" -f $r.Score, $r.TotalMs, $r.Strat, $r.Detail) -ForegroundColor $(if($r.Score -ge 8){"Green"}elseif($r.Score -ge 6){"Yellow"}else{"Red"})
+            Write-Host ("  {0,2}/11 ({1,5}ms)  {2,-34}  {3}" -f $r.Score, $r.TotalMs, $r.Strat, $r.Detail) -ForegroundColor $(if($r.Score -ge 10){"Green"}elseif($r.Score -ge 7){"Yellow"}else{"Red"})
         }
         $w = Select-CategoryWinners $sorted
         if ($w) {
             Write-Host "`nЛучшие блоки по направлениям:" -ForegroundColor White
-            Write-Host "  • YouTube/Google: $($w.YtStrat) ($($w.YtInfo))"
-            Write-Host "  • Discord:        $($w.DcStrat) ($($w.DcInfo))"
-            Write-Host "  • Сайты и CDN:    $($w.WbStrat) ($($w.WbInfo))"
+            Write-Host "  • YouTube и видео: $($w.YtStrat) ($($w.YtInfo))"
+            Write-Host "  • Discord и голос: $($w.DcStrat) ($($w.DcInfo))"
+            Write-Host "  • Сайты и CDN:     $($w.WbStrat) ($($w.WbInfo))"
         }
         $best = $sorted | Select-Object -First 1
         if ($best -and $best.Score -gt 0) {
             Write-Host "`nЧто применить?" -ForegroundColor White
-            Write-Host "  1. Лучшую готовую стратегию: $($best.Strat) ($($best.Score)/9, $($best.TotalMs) мс)" -ForegroundColor Green
+            Write-Host "  1. Лучшую готовую стратегию: $($best.Strat) ($($best.Score)/11, $($best.TotalMs) мс)" -ForegroundColor Green
             Write-Host "  2. Собрать СВОЮ гибридную стратегию [$($script:HYBRID_STRAT_NAME)]" -ForegroundColor Cyan
             Write-Host "  0. Отмена (вернуть предыдущую)"
             $act = Read-Trimmed "Выбор [1/2/0, Enter=1]: "
@@ -2572,7 +2618,7 @@ function Show-MenuHybridBuilder {
 function Get-LiveGgcHosts {
     $found = New-Object System.Collections.Generic.List[string]
     $seen  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $html = Get-HttpString -Url "https://www.youtube.com/watch?v=dQw4w9WgXcQ" -TimeoutSec 5
+    $html = Get-HttpString -Url "https://www.youtube.com/watch?v=dQw4w9WgXcQ" -TimeoutSec 8
     if ($html) {
         foreach ($m in [regex]::Matches($html, 'rr\d+---sn-[a-z0-9\-]+\.googlevideo\.com')) {
             if ($seen.Add($m.Value)) {
@@ -2606,7 +2652,7 @@ function Invoke-FixYoutube {
 
     $origMode = $script:Settings.YoutubeWsMode
     $bestMode = ""; $bestOk = -1; $bestMs = 999999
-    $modes = @("multidisorder", "multisplit", "hostfakesplit", "ws-hfs", "ws-disorder", "ws-fake", "disabled")
+    $modes = @("multisplit", "multidisorder", "hostfakesplit", "ws-hfs", "ws-disorder", "ws-fake", "disabled")
 
     Write-Host ("{0,-16} | {1,-6} | {2,-7} | {3}" -f "Режим YouTube", "Итог", "Время", "Детали")
     Write-Host ("-" * 72)
@@ -2723,10 +2769,10 @@ function Show-MenuQuickFix {
     while ($true) {
         Clear-ScreenSafe
         Write-Host "=== БЫСТРАЯ ПОЧИНКА: YOUTUBE / DISCORD / ОБА ===" -ForegroundColor Cyan
-        Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Режим YouTube: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
-        Write-Host "  1. Починить YouTube (автоподбор рабочего профиля *.googlevideo.com + тест)" -ForegroundColor Green
-        Write-Host "  2. Починить Discord (Web + CDN + Файлы + голос UDP STUN + тест)" -ForegroundColor Cyan
-        Write-Host "  3. Починить ОБА: YouTube + Discord (комплексное восстановление)" -ForegroundColor Yellow
+        Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Видео YouTube: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
+        Write-Host "  1. Починить видео YouTube (подбор рабочего обхода видеосерверов + проверка)" -ForegroundColor Green
+        Write-Host "  2. Починить Discord (сайт, картинки, файлы и голосовой чат UDP)" -ForegroundColor Cyan
+        Write-Host "  3. Починить ОБА: YouTube + Discord (восстановить всё сразу)" -ForegroundColor Yellow
         Write-Host "  0. Назад"
         $ch = Read-Trimmed "`nВыбор: "
         if ($script:InputEof) { return }
@@ -2742,14 +2788,14 @@ function Show-MenuQuickFix {
 function Show-MenuTests {
     while ($true) {
         Clear-ScreenSafe
-        Write-Host "=== ТЕСТЫ, ГИБРИД И ДИАГНОСТИКА ===" -ForegroundColor Cyan
-        Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Game: $($script:Settings.GameFilterMode)($($script:Settings.GameUdpStrategy)) | YT: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
-        Write-Host "  1. Тест и рейтинг стратегий Flowseal (быстрый 8 шт. / полный)"
-        Write-Host "  2. Собрать СВОЮ гибридную стратегию (YouTube + Discord + CDN/Игры)" -ForegroundColor Cyan
-        Write-Host "  3. Проверка игр, EU-маршрутов, высоких портов и UDP STUN"
-        Write-Host "  4. Проверка сервисов Google и *.googlevideo.com"
-        Write-Host "  5. Проверить подключение к своему домену или IP (пробив)"
-        Write-Host "  6. Полная диагностика ПК, конфликтов, DNS и кэша Discord"
+        Write-Host "=== ПРОВЕРКА РАБОТЫ И СБОРКА СВОЕЙ СТРАТЕГИИ ===" -ForegroundColor Cyan
+        Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Игры: $($script:Settings.GameFilterMode)($($script:Settings.GameUdpStrategy)) | YouTube: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
+        Write-Host "  1. Проверить стратегии Flowseal (быстрый тест: YouTube + видео + Discord + UDP + сайты)"
+        Write-Host "  2. Собрать СВОЮ гибридную стратегию (лучшее для YouTube, Discord и сайтов)" -ForegroundColor Cyan
+        Write-Host "  3. Проверить игры и голос (серверы Европы, порты, UDP-пакеты, пинг)"
+        Write-Host "  4. Проверить Google и видеосерверы YouTube (*.googlevideo.com)"
+        Write-Host "  5. Проверить конкретный сайт или IP (напрямую или нужен обход)"
+        Write-Host "  6. Диагностика ПК (конфликты, драйверы, DNS, очистка кэша Discord)"
         Write-Host "  0. Назад"
         $ch = Read-Trimmed "`nВыбор: "
         switch ($ch) {
@@ -2837,26 +2883,50 @@ function Show-MenuSettings {
 
         Write-Host "=== НАСТРОЙКИ ОБХОДА И ИГР ===" -ForegroundColor Cyan
         Write-Host "(все изменения автоматически применяются к запущенной службе)`n" -ForegroundColor DarkGray
-        Write-Host "  1. Game Filter (режим игр)        [$($script:Settings.GameFilterMode)] (TCP:$($script:Settings.GameTcpRange), UDP:$($script:Settings.GameUdpRange))"
-        Write-Host "  2. UDP-стратегия игр              [$($script:Settings.GameUdpStrategy)]"
-        Write-Host "  3. IPSet Filter (охват IP)        [$($script:Settings.IpsetMode)]"
-        Write-Host "  4. YouTube / *.googlevideo.com    [$($script:Settings.YoutubeWsMode)]"
-        Write-Host "  5. Режим TTL фейков               [$ttlLabel]"
-        Write-Host "  6. Замена активных UDP-фейков     (ACTIVE_DISCORD / ACTIVE_GAME)"
-        Write-Host "  7. Автопроверка обновлений        [$(if($script:Settings.AutoCheckUpdates){'ВКЛ'}else{'ВЫКЛ'})]"
-        Write-Host "  8. Debug-лог winws2.exe           [$(if($script:Settings.DebugLog){'ВКЛ -> logs\winws2.log'}else{'ВЫКЛ'})]"
+        Write-Host "  1. Видео YouTube (обход видеосерверов)     [$($script:Settings.YoutubeWsMode)]"
+        Write-Host "  2. Обход для игр (игровые порты)           [$($script:Settings.GameFilterMode)] (TCP:$($script:Settings.GameTcpRange), UDP:$($script:Settings.GameUdpRange))"
+        Write-Host "  3. Режим UDP-пакетов для игр               [$($script:Settings.GameUdpStrategy)]"
+        Write-Host "  4. Какие сайты и IP обходить               [$($script:Settings.IpsetMode)]"
+        Write-Host "  5. Убирать :ip_id=zero (защита от ТСПУ)    [$(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'})]"
+        Write-Host "  6. Дальность фейк-пакетов (TTL)            [$ttlLabel]"
+        Write-Host "  7. Замена активных UDP-фейков              (ACTIVE_DISCORD / ACTIVE_GAME)"
+        Write-Host "  8. Автопроверка обновлений                 [$(if($script:Settings.AutoCheckUpdates){'ВКЛ'}else{'ВЫКЛ'})]"
+        Write-Host "  9. Журнал отладки (Debug-лог winws2.exe)   [$(if($script:Settings.DebugLog){'ВКЛ -> logs\winws2.log'}else{'ВЫКЛ'})]"
         Write-Host "  0. Назад"
 
         $ch = Read-Trimmed "`nВыбор: "
         switch ($ch) {
             "1" {
-                Write-Host "`n  1) disabled  2) tcp  3) udp  4) all  5) изменить диапазоны портов"
+                Write-Host "`n  Как обходить видеосерверы YouTube (*.googlevideo.com):"
+                Write-Host "    1) multisplit    — Рекомендуется (быстрый, без ip_id=zero, работает на любом ПК)"
+                Write-Host "    2) multidisorder — Альтернативный чистый режим без ip_id=zero и wssize"
+                Write-Host "    3) hostfakesplit — Подмена домена без сжатия окна"
+                Write-Host "    4) ws-hfs        — Усиленный (RFC 7323 wssize + hostfakesplit)"
+                Write-Host "    5) ws-disorder   — wssize + multidisorder"
+                Write-Host "    6) ws-disorder2  — wssize + multidisorder2"
+                Write-Host "    7) ws-fake       — wssize + fake + multidisorder"
+                Write-Host "    8) disabled      — Оставить как в самой стратегии .bat"
                 $sub = Read-Trimmed "  Выбор: "
                 switch ($sub) {
-                    "1" { $script:Settings.GameFilterMode = "disabled"; Invoke-SilentReapply }
+                    "1" { $script:Settings.YoutubeWsMode = "multisplit";    Invoke-SilentReapply }
+                    "2" { $script:Settings.YoutubeWsMode = "multidisorder"; Invoke-SilentReapply }
+                    "3" { $script:Settings.YoutubeWsMode = "hostfakesplit"; Invoke-SilentReapply }
+                    "4" { $script:Settings.YoutubeWsMode = "ws-hfs";        Invoke-SilentReapply }
+                    "5" { $script:Settings.YoutubeWsMode = "ws-disorder";   Invoke-SilentReapply }
+                    "6" { $script:Settings.YoutubeWsMode = "ws-disorder2";  Invoke-SilentReapply }
+                    "7" { $script:Settings.YoutubeWsMode = "ws-fake";       Invoke-SilentReapply }
+                    "8" { $script:Settings.YoutubeWsMode = "disabled";      Invoke-SilentReapply }
+                }
+            }
+            "2" {
+                Write-Host "`n  Обход игровых портов:"
+                Write-Host "    1) all (TCP + UDP)  2) tcp  3) udp  4) disabled  5) изменить диапазоны портов"
+                $sub = Read-Trimmed "  Выбор: "
+                switch ($sub) {
+                    "1" { $script:Settings.GameFilterMode = "all";      Invoke-SilentReapply }
                     "2" { $script:Settings.GameFilterMode = "tcp";      Invoke-SilentReapply }
                     "3" { $script:Settings.GameFilterMode = "udp";      Invoke-SilentReapply }
-                    "4" { $script:Settings.GameFilterMode = "all";      Invoke-SilentReapply }
+                    "4" { $script:Settings.GameFilterMode = "disabled"; Invoke-SilentReapply }
                     "5" {
                         $t = Read-Trimmed "  TCP порты (сейчас $($script:Settings.GameTcpRange)): "
                         if ($t -and (Test-PortRangeValid $t)) { $script:Settings.GameTcpRange = ($t -replace '\s+','') }
@@ -2866,7 +2936,7 @@ function Show-MenuSettings {
                     }
                 }
             }
-            "2" {
+            "3" {
                 $script:Settings.GameUdpStrategy = switch ($script:Settings.GameUdpStrategy) {
                     "flowseal"  { "quic_ttl3" }
                     "quic_ttl3" { "stun_d2" }
@@ -2874,8 +2944,9 @@ function Show-MenuSettings {
                 }
                 Invoke-SilentReapply
             }
-            "3" {
-                Write-Host "`n  1) any (все зарубежные IP)  2) loaded (список Flowseal)  3) none (только домены)"
+            "4" {
+                Write-Host "`n  Какие сайты и IP отправлять в обход:"
+                Write-Host "    1) any (все зарубежные IP)  2) loaded (список Flowseal)  3) none (только домены)"
                 $sub = Read-Trimmed "  Выбор: "
                 switch ($sub) {
                     "1" { $script:Settings.IpsetMode = "any";    Invoke-SilentReapply }
@@ -2883,30 +2954,13 @@ function Show-MenuSettings {
                     "3" { $script:Settings.IpsetMode = "none";   Invoke-SilentReapply }
                 }
             }
-            "4" {
-                Write-Host "`n  Профиль YouTube и *.googlevideo.com:"
-                Write-Host "    1) multidisorder — рекомендуется (чистый multidisorder без ip_id=zero и wssize + QUIC drop)"
-                Write-Host "    2) multisplit    — чистый multisplit:seqovl=1 без ip_id=zero и wssize + QUIC drop"
-                Write-Host "    3) hostfakesplit — только hostfakesplit:nofake2 + QUIC drop"
-                Write-Host "    4) ws-hfs        — RFC 7323 wssize + hostfakesplit:nofake2 + QUIC drop"
-                Write-Host "    5) ws-disorder   — wssize + multidisorder + QUIC drop"
-                Write-Host "    6) ws-disorder2  — wssize + multidisorder2 + QUIC drop"
-                Write-Host "    7) ws-fake       — wssize + fake + multidisorder + QUIC drop"
-                Write-Host "    8) disabled      — только профиль из .bat"
-                $sub = Read-Trimmed "  Выбор: "
-                switch ($sub) {
-                    "1" { $script:Settings.YoutubeWsMode = "multidisorder"; Invoke-SilentReapply }
-                    "2" { $script:Settings.YoutubeWsMode = "multisplit";    Invoke-SilentReapply }
-                    "3" { $script:Settings.YoutubeWsMode = "hostfakesplit"; Invoke-SilentReapply }
-                    "4" { $script:Settings.YoutubeWsMode = "ws-hfs";        Invoke-SilentReapply }
-                    "5" { $script:Settings.YoutubeWsMode = "ws-disorder";   Invoke-SilentReapply }
-                    "6" { $script:Settings.YoutubeWsMode = "ws-disorder2";  Invoke-SilentReapply }
-                    "7" { $script:Settings.YoutubeWsMode = "ws-fake";       Invoke-SilentReapply }
-                    "8" { $script:Settings.YoutubeWsMode = "disabled";      Invoke-SilentReapply }
-                }
-            }
             "5" {
-                Write-Host "`n  1) off (чистый .bat)  2) ttl5  3) autottl  4) custom (1..19)"
+                $script:Settings.StripIpIdZero = -not $script:Settings.StripIpIdZero
+                Invoke-SilentReapply
+            }
+            "6" {
+                Write-Host "`n  Дальность фейк-пакетов (TTL):"
+                Write-Host "    1) off (чистый .bat)  2) ttl5  3) autottl  4) custom (1..19)"
                 $sub = Read-Trimmed "  Выбор: "
                 switch ($sub) {
                     "1" { $script:Settings.TtlMode = "off";     Invoke-SilentReapply }
@@ -2922,12 +2976,12 @@ function Show-MenuSettings {
                     }
                 }
             }
-            "6" { Show-MenuReplaceFakes }
-            "7" {
+            "7" { Show-MenuReplaceFakes }
+            "8" {
                 $script:Settings.AutoCheckUpdates = -not $script:Settings.AutoCheckUpdates
                 Save-Settings
             }
-            "8" {
+            "9" {
                 $script:Settings.DebugLog = -not $script:Settings.DebugLog
                 Invoke-SilentReapply
                 if ($script:Settings.DebugLog -and (Test-Path -LiteralPath $script:DebugLogFile)) {
@@ -3192,19 +3246,19 @@ function Show-MainMenu {
             Write-Host "Установлен ($z2Cur) | $stateText" -ForegroundColor $stateCol
         } else {
             Write-Host "  zapret2:     " -NoNewline
-            Write-Host "НЕ УСТАНОВЛЕН (выберите п.1 или п.6 -> п.1)" -ForegroundColor Red
+            Write-Host "НЕ УСТАНОВЛЕН (выберите п.1 или п.7 -> п.1)" -ForegroundColor Red
         }
 
         Write-Host "  Стратегия:   " -NoNewline
         Write-Host (Get-ActiveServiceStrategy) -ForegroundColor Cyan
-        Write-Host "  Параметры:   Game=$($script:Settings.GameFilterMode)($($script:Settings.GameUdpStrategy)) | IPSet=$($script:Settings.IpsetMode) | YT=$($script:Settings.YoutubeWsMode) | TTL=$($script:Settings.TtlMode)"
+        Write-Host "  Параметры:   YouTube=$($script:Settings.YoutubeWsMode) | Игры=$($script:Settings.GameFilterMode)($($script:Settings.GameUdpStrategy)) | IP=$($script:Settings.IpsetMode) | Без ip_id=0:$(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'}) | TTL=$($script:Settings.TtlMode)"
 
         # Live update notifications
         if ($script:Settings.CachedZapret2Latest -and $z2Cur -and (Compare-SemVer $z2Cur $script:Settings.CachedZapret2Latest) -gt 0) {
-            Write-Host "  [!] Доступно обновление ядра zapret2: $z2Cur -> $($script:Settings.CachedZapret2Latest) (п.6 -> п.1)" -ForegroundColor Yellow
+            Write-Host "  [!] Доступно обновление ядра zapret2: $z2Cur -> $($script:Settings.CachedZapret2Latest) (п.7 -> п.1)" -ForegroundColor Yellow
         }
         if ($script:Settings.CachedSelfLatest -and (Compare-SemVer $script:Z2FLOWPC_VERSION $script:Settings.CachedSelfLatest) -gt 0) {
-            Write-Host "  [!] Доступно обновление z2flowPC: v$($script:Z2FLOWPC_VERSION) -> v$($script:Settings.CachedSelfLatest) (п.6 -> п.6)" -ForegroundColor Yellow
+            Write-Host "  [!] Доступно обновление z2flowPC: v$($script:Z2FLOWPC_VERSION) -> v$($script:Settings.CachedSelfLatest) (п.7 -> п.6)" -ForegroundColor Yellow
         }
         if (-not $admin) {
             Write-Host "  [!] Запущено БЕЗ прав Администратора — часть функций ограничена!" -ForegroundColor Yellow
@@ -3217,13 +3271,13 @@ function Show-MainMenu {
         }
 
         Write-Host "------------------------------------------------------------" -ForegroundColor Cyan
-        Write-Host "  1. Автоматическая настройка (в 1 клик: zapret2 + подбор лучшей)" -ForegroundColor Green
-        Write-Host "  2. Управление службой и выбор стратегии (Flowseal / Гибрид)"
-        Write-Host "  3. Быстрая починка: YouTube / Discord / Оба" -ForegroundColor Yellow
-        Write-Host "  4. Тесты, сборка своей гибридной стратегии и диагностика"
-        Write-Host "  5. Настройки обхода и игр (GameFilter, IPSet, YouTube, Фейки)"
-        Write-Host "  6. Мои домены и IP (список обхода и список исключений)"
-        Write-Host "  7. Сервис и обновления (ядро zapret2, Flowseal, бэкап, z2flowPC)"
+        Write-Host "  1. Автонастройка в 1 клик (поставить всё и подобрать лучшую)" -ForegroundColor Green
+        Write-Host "  2. Починить YouTube / Discord / Оба (быстрое восстановление)" -ForegroundColor Yellow
+        Write-Host "  3. Выбрать стратегию вручную и управление службой"
+        Write-Host "  4. Проверка работы и сборка своей стратегии (видео, UDP, гибрид)"
+        Write-Host "  5. Настройки обхода (видео YouTube, игры, сайты, защита пакетов)"
+        Write-Host "  6. Мои сайты и IP (добавить в обход или в исключения)"
+        Write-Host "  7. Обновления, бэкап и управление zapret2"
         Write-Host "  0. Выход"
         Write-Host "============================================================" -ForegroundColor Cyan
 
@@ -3231,8 +3285,8 @@ function Show-MainMenu {
         if ($script:InputEof) { return }
         switch ($ch) {
             "1" { Invoke-AutoSetup; Wait-Enter }
-            "2" { Show-MenuSelectStrategy }
-            "3" { Show-MenuQuickFix }
+            "2" { Show-MenuQuickFix }
+            "3" { Show-MenuSelectStrategy }
             "4" { Show-MenuTests }
             "5" { Show-MenuSettings }
             "6" { Show-MenuUserDomains }
@@ -3289,6 +3343,7 @@ if ($Status) {
     Write-Output "running=$(if(Test-Winws2Running){1}else{0})"
     Write-Output "strategy=$(Get-ActiveServiceStrategy)"
     Write-Output "youtube_mode=$($script:Settings.YoutubeWsMode)"
+    Write-Output "strip_ip_id_zero=$(if($script:Settings.StripIpIdZero){1}else{0})"
     Write-Output "game_filter=$($script:Settings.GameFilterMode)($($script:Settings.GameUdpStrategy))"
     Write-Output "ipset_mode=$($script:Settings.IpsetMode)"
     Write-Output "ttl_mode=$($script:Settings.TtlMode)"

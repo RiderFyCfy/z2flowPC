@@ -1,8 +1,8 @@
-# z2flowPC v1.1.0 — Flowseal + bol-van/zapret2 Manager для Windows
+# z2flowPC v1.2.0 — Flowseal + bol-van/zapret2 Manager для Windows
 
 Консольный менеджер, конструктор гибридных стратегий и автообновлятор ядра [bol-van/zapret2](https://github.com/bol-van/zapret2) (`winws2.exe`) с полной поддержкой стратегий, списков, фейков и Lua-скриптов [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) для Windows 10/11 (x64).
 
-Является ПК-аналогом роутерного [z2flow](https://github.com/RiderFyCfy/z2flow): единая логика меню (6 разделов), единый формат гибридных стратегий, приоритетные списки обхода/исключений без конфликтов, улучшенный профиль YouTube `ws-hfs` и проверка обновлений `zapret2` без лимитов GitHub API.
+Является ПК-аналогом роутерного [z2flow](https://github.com/RiderFyCfy/z2flow): единая понятная структура меню (7 разделов), единый формат гибридных стратегий, автоматическая защита от обрезки `:ip_id=zero`, 11-целевой тест с проверкой живого видео YouTube (`VID`) и UDP-пакетов (`UDP`), приоритетные списки обхода/исключений без конфликтов и проверка обновлений `zapret2` без лимитов GitHub API.
 
 ---
 
@@ -29,16 +29,16 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 
 ---
 
-## Главное меню (7 компактных разделов)
+## Главное меню (7 понятных разделов)
 
 ```text
- 1. Автоматическая настройка (в 1 клик: zapret2 + подбор лучшей)
- 2. Управление службой и выбор стратегии (Flowseal / Гибрид)
- 3. Быстрая починка: YouTube / Discord / Оба
- 4. Тесты, сборка своей гибридной стратегии и диагностика
- 5. Настройки обхода и игр (GameFilter, IPSet, YouTube, Фейки)
- 6. Мои домены и IP (список обхода и список исключений)
- 7. Сервис и обновления (ядро zapret2, Flowseal, бэкап, z2flowPC)
+ 1. Автонастройка в 1 клик (поставить всё и подобрать лучшую)
+ 2. Починить YouTube / Discord / Оба (быстрое восстановление)
+ 3. Выбрать стратегию вручную и управление службой
+ 4. Проверка работы и сборка своей стратегии (видео, UDP, гибрид)
+ 5. Настройки обхода (видео YouTube, игры, сайты, защита пакетов)
+ 6. Мои сайты и IP (добавить в обход или в исключения)
+ 7. Обновления, бэкап и управление zapret2
  0. Выход
 ```
 
@@ -46,36 +46,36 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 
 ## Ключевые возможности
 
+### Защита от обрезки `:ip_id=zero` и профиль YouTube `multisplit` (`v1.2.0`)
+- Провайдеры (ТСПУ) начали резать пакеты с `:ip_id=zero` и `wssize` на видеосерверах `*.googlevideo.com`. Конвертер теперь по умолчанию автоматически убирает `:ip_id=zero` во всех `--lua-desync` правилах (переключается в `п. 5 -> п. 5`).
+- Профилем YouTube по умолчанию стал чистый **`multisplit`** (`multisplit:pos=1,midsld:seqovl=1` + `Youtube_Quic_Drop`, без `:ip_id=zero`, `wssize` и `fake`). Доступны также `multidisorder`, `hostfakesplit`, `ws-hfs`, `ws-disorder`, `ws-disorder2`, `ws-fake` и `disabled`.
+
 ### Проверка и обновление ядра `zapret2` (`bol-van/zapret2`)
 - Автоматически определяет точную локальную версию `winws2.exe` (напрямую из бинарника) и сравнивает её с последним релизом [bol-van/zapret2](https://github.com/bol-van/zapret2/releases/latest) через HTTP-редирект (**без лимитов GitHub API**).
 - При выходе новой версии показывает уведомление прямо в шапке главного меню.
-- Обновление в 1 клик (`п. 6 -> п. 1` или `-UpdateZapret2`): безопасно останавливает службу и драйвер `WinDivert`, скачивает официальные `winws2.exe`, `WinDivert.dll`, `WinDivert64.sys`, `cygwin1.dll` и базовые Lua-скрипты из [bol-van/zapret-win-bundle](https://github.com/bol-van/zapret-win-bundle), проверяет PE-заголовок, обновляет файлы и восстанавливает службу.
-- Отдельно обновляет стратегии, листы, `.bin`-фейки и Lua-помощники из [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) одним ZIP-архивом (`п. 6 -> п. 2`), не затирая ваши `custom*.bat` и `ACTIVE_*.bin`.
+- Обновление в 1 клик (`п. 7 -> п. 1` или `-UpdateZapret2`): безопасно останавливает службу и драйвер `WinDivert`, скачивает официальные `winws2.exe`, `WinDivert.dll`, `WinDivert64.sys`, `cygwin1.dll` и базовые Lua-скрипты из [bol-van/zapret-win-bundle](https://github.com/bol-van/zapret-win-bundle), проверяет PE-заголовок, обновляет файлы и восстанавливает службу.
+- Отдельно обновляет стратегии, листы, `.bin`-фейки и Lua-помощники из [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) одним ZIP-архивом (`п. 7 -> п. 2`), не затирая ваши `custom*.bat` и `ACTIVE_*.bin`.
 
-### Конструктор своей гибридной стратегии (`custom (HYBRID BEST).bat`)
-- Во время бенчмарка проверяет 9 целей (`YT`, `YT-Img`, `Discord`, `DC-CDN`, `DC-Files`, `CF-87KB`, `PortWatch`, `EU`, `Ya.ru`) и считает баллы/задержку отдельно для 3 групп: **YouTube/Google**, **Discord** и **Сайты/CDN/Игры**.
-- Собирает единую стратегию `custom (HYBRID BEST).bat` из лучших блоков каждого направления, добавляет оптимизированный профиль **Discord Voice** (`19294-19344,50000-65535`, `ip_ttl=4`) и **GameFilter UDP** (`quic_4pda + ACTIVE_GAME`, `ip_ttl=3`), после чего проверяет собранный гибрид на всех 9 целях.
+### Расширенный тест на 11 целей и конструктор гибрида (`custom (HYBRID BEST).bat`)
+- Во время бенчмарка проверяет **11 целей** (`YT`, `IMG`, живой видеосервер `VID` `*.googlevideo.com`, `DC`, `CDN`, `FIL`, голосовые/игровые UDP-пакеты `UDP` STUN `3478/19302`, `CF-87KB`, `PortWatch`, `EU`, `Ya.ru`) и считает баллы/задержку отдельно для 3 групп: **YouTube и видео**, **Discord и голос** и **Сайты/CDN/Игры**.
+- Собирает единую стратегию `custom (HYBRID BEST).bat` из лучших блоков каждого направления, добавляет оптимизированный профиль **Discord Voice** (`19294-19344,50000-65535`, `ip_ttl=4`) и **GameFilter UDP** (`quic_4pda + ACTIVE_GAME`, `ip_ttl=3`), после чего проверяет собранный гибрид на всех 11 целях.
 
-### Быстрая починка YouTube / Discord / Оба (`п. 3` или `-FixYoutube`, `-FixDiscord`, `-FixBoth`)
-- **Починить YouTube:** определяет живые видеосерверы `*.googlevideo.com` вашего провайдера, перебирает профили (`multidisorder`, `multisplit`, `hostfakesplit`, `ws-hfs`, `ws-disorder`, `ws-fake`, `disabled`), останавливается при 100% прохождении и сразу активирует рабочий профиль.
+### Быстрая починка YouTube / Discord / Оба (`п. 2` или `-FixYoutube`, `-FixDiscord`, `-FixBoth`)
+- **Починить видео YouTube:** определяет живые видеосерверы `*.googlevideo.com` вашего провайдера, перебирает профили (`multisplit`, `multidisorder`, `hostfakesplit`, `ws-hfs`, `ws-disorder`, `ws-fake`, `disabled`), останавливается при 100% прохождении и сразу активирует рабочий профиль.
 - **Починить Discord:** проверяет `discord.com`, `cdn.discordapp.com`, вложения и голосовой `UDP STUN (3478/19302)`, подбирая и применяя рабочую стратегию.
 - **Починить Оба:** комплексно восстанавливает и Discord, и YouTube в 1 клик.
 
-### Профиль YouTube / `*.googlevideo.com` (`multidisorder` + `Youtube_Quic_Drop`)
-- По умолчанию используется чистый `multidisorder:pos=1,midsld` без `:ip_id=zero` и без `wssize` + точечный сброс проблемного YouTube QUIC (`Youtube_Quic_Drop`).
-- Доступны также режимы `multisplit`, `hostfakesplit`, `ws-hfs`, `ws-disorder`, `ws-disorder2`, `ws-fake` и `disabled`.
-
-### Умные списки доменов и IP (`п. 5`)
+### Умные списки доменов и IP (`п. 6`)
 - Принимает домены, полные URL (`https://...`), IPv4 и CIDR-подсети (`1.2.3.0/24`).
 - **Авторазрешение конфликтов:** добавление адреса в обход автоматически удаляет его из исключений (и наоборот).
 - **Приоритетный профиль `User_Bypass`:** ваши домены и IP из списка обхода срабатывают выше общих исключений (даже если родительская зона есть в `list-exclude-user.txt`).
-- Обновление кураторского списка исключений (`п. 6 -> п. 3`) объединяет его с вашими личными исключениями и уважает ваш список обхода.
+- Обновление кураторского списка исключений (`п. 7 -> п. 3`) объединяет его с вашими личными исключениями и уважает ваш список обхода.
 
-### Игры, тесты, пробив и диагностика (`п. 3` и `п. 4`)
-- **GameFilter:** режимы `disabled / tcp / udp / all`, настраиваемые диапазоны портов (с защитой портов Discord), выбор UDP-стратегии (`flowseal`, `quic_ttl3`, `stun_d2`) и быстрая замена активных фейков `ACTIVE_DISCORD_UDP.bin` / `ACTIVE_GAME_UDP.bin`.
+### Игры, тесты, пробив и диагностика (`п. 4` и `п. 5`)
+- **Обход для игр:** режимы `disabled / tcp / udp / all`, настраиваемые диапазоны портов (с защитой портов Discord), выбор UDP-стратегии (`flowseal`, `quic_ttl3`, `stun_d2`) и быстрая замена активных фейков `ACTIVE_DISCORD_UDP.bin` / `ACTIVE_GAME_UDP.bin`.
 - **Тесты:** универсальный тест игр (EU-узлы + порт `:8443` + Cloudflare 87 КБ + UDP STUN `3478/19302` + ICMP), тест Google & `*.googlevideo.com`, пробив любого домена или `IP:порт` (Напрямую vs Обычная vs Игровая с добавлением в обход/исключения в 1 клик).
 - **Диагностика (`-Doctor`):** проверка BFE, TCP Timestamps, системного прокси, DoH, `hosts`, конфликтующих служб (`GoodbyeDPI`, `winws1`, AdGuard, Killer, Intel Connectivity, VPN), зависшего `WinDivert` и очистка кэша Discord.
-- **Бэкап и восстановление (`п. 6 -> п. 5`):** сохраняет настройки, списки, стратегии, Lua и активные фейки в ZIP-архив в папке `backups\`.
+- **Бэкап и восстановление (`п. 7 -> п. 5`):** сохраняет настройки, списки, стратегии, Lua и активные фейки в ZIP-архив в папке `backups\`.
 
 ---
 
