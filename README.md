@@ -1,4 +1,4 @@
-# z2flowPC v1.0.0 — Flowseal + bol-van/zapret2 Manager для Windows
+# z2flowPC v1.1.0 — Flowseal + bol-van/zapret2 Manager для Windows
 
 Консольный менеджер, конструктор гибридных стратегий и автообновлятор ядра [bol-van/zapret2](https://github.com/bol-van/zapret2) (`winws2.exe`) с полной поддержкой стратегий, списков, фейков и Lua-скриптов [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) для Windows 10/11 (x64).
 
@@ -29,15 +29,16 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 
 ---
 
-## Главное меню (6 компактных разделов)
+## Главное меню (7 компактных разделов)
 
 ```text
  1. Автоматическая настройка (в 1 клик: zapret2 + подбор лучшей)
  2. Управление службой и выбор стратегии (Flowseal / Гибрид)
- 3. Тесты, сборка своей гибридной стратегии и диагностика
- 4. Настройки обхода и игр (GameFilter, IPSet, YouTube, Фейки)
- 5. Мои домены и IP (список обхода и список исключений)
- 6. Сервис и обновления (ядро zapret2, Flowseal, бэкап, z2flowPC)
+ 3. Быстрая починка: YouTube / Discord / Оба
+ 4. Тесты, сборка своей гибридной стратегии и диагностика
+ 5. Настройки обхода и игр (GameFilter, IPSet, YouTube, Фейки)
+ 6. Мои домены и IP (список обхода и список исключений)
+ 7. Сервис и обновления (ядро zapret2, Flowseal, бэкап, z2flowPC)
  0. Выход
 ```
 
@@ -55,9 +56,14 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 - Во время бенчмарка проверяет 9 целей (`YT`, `YT-Img`, `Discord`, `DC-CDN`, `DC-Files`, `CF-87KB`, `PortWatch`, `EU`, `Ya.ru`) и считает баллы/задержку отдельно для 3 групп: **YouTube/Google**, **Discord** и **Сайты/CDN/Игры**.
 - Собирает единую стратегию `custom (HYBRID BEST).bat` из лучших блоков каждого направления, добавляет оптимизированный профиль **Discord Voice** (`19294-19344,50000-65535`, `ip_ttl=4`) и **GameFilter UDP** (`quic_4pda + ACTIVE_GAME`, `ip_ttl=3`), после чего проверяет собранный гибрид на всех 9 целях.
 
-### Профиль YouTube / `*.googlevideo.com` (`ws-hfs` + `Youtube_Quic_Drop`)
-- По умолчанию используется `ws-hfs`: связка `wssize_first_retry` + `wssize_strip_scale` (`lua/wssize-noscale.lua`, RFC 7323) + `wssize:wsize=1` + `hostfakesplit:nofake2` (`repeats=4`) + точечный сброс проблемного YouTube QUIC (`Youtube_Quic_Drop`).
-- Доступны также режимы `hostfakesplit`, `ws-disorder`, `ws-disorder2`, `ws-fake` и `disabled`.
+### Быстрая починка YouTube / Discord / Оба (`п. 3` или `-FixYoutube`, `-FixDiscord`, `-FixBoth`)
+- **Починить YouTube:** определяет живые видеосерверы `*.googlevideo.com` вашего провайдера, перебирает профили (`multidisorder`, `multisplit`, `hostfakesplit`, `ws-hfs`, `ws-disorder`, `ws-fake`, `disabled`), останавливается при 100% прохождении и сразу активирует рабочий профиль.
+- **Починить Discord:** проверяет `discord.com`, `cdn.discordapp.com`, вложения и голосовой `UDP STUN (3478/19302)`, подбирая и применяя рабочую стратегию.
+- **Починить Оба:** комплексно восстанавливает и Discord, и YouTube в 1 клик.
+
+### Профиль YouTube / `*.googlevideo.com` (`multidisorder` + `Youtube_Quic_Drop`)
+- По умолчанию используется чистый `multidisorder:pos=1,midsld` без `:ip_id=zero` и без `wssize` + точечный сброс проблемного YouTube QUIC (`Youtube_Quic_Drop`).
+- Доступны также режимы `multisplit`, `hostfakesplit`, `ws-hfs`, `ws-disorder`, `ws-disorder2`, `ws-fake` и `disabled`.
 
 ### Умные списки доменов и IP (`п. 5`)
 - Принимает домены, полные URL (`https://...`), IPv4 и CIDR-подсети (`1.2.3.0/24`).
@@ -79,6 +85,9 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 
 ```powershell
 z2flowPC.bat -Auto                        # Полная автонастройка в 1 клик
+z2flowPC.bat -FixYoutube                  # Быстрая починка YouTube (*.googlevideo.com)
+z2flowPC.bat -FixDiscord                  # Быстрая починка Discord (Web/CDN/Файлы/Голос)
+z2flowPC.bat -FixBoth                     # Комплексная починка YouTube + Discord (оба)
 z2flowPC.bat -Apply "general (EXP).bat"   # Сконвертировать и запустить стратегию
 z2flowPC.bat -Hybrid                      # Собрать гибрид из 8 популярных стратегий
 z2flowPC.bat -Hybrid -HybridMode full     # Собрать гибрид из ВСЕХ стратегий Flowseal
