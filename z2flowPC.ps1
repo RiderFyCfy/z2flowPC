@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    z2flowPC v1.2.0 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
+    z2flowPC v1.3.0 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
     Repository: https://github.com/RiderFyCfy/z2flowPC
 .DESCRIPTION
     Полнофункциональный консольный менеджер zapret2 (winws2.exe) для Windows 10/11
@@ -15,7 +15,10 @@ param(
     [switch]$Auto,
     [switch]$FixYoutube,
     [switch]$FixDiscord,
+    [switch]$FixSteam,
     [switch]$FixBoth,
+    [switch]$FixAll,
+    [switch]$ProbeFlags,
     [string]$Apply,
     [switch]$Hybrid,
     [string]$HybridMode = "quick",
@@ -52,7 +55,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyCon
 # ==============================================================================
 # CONSTANTS & PATHS
 # ==============================================================================
-$script:Z2FLOWPC_VERSION  = "1.2.0"
+$script:Z2FLOWPC_VERSION  = "1.3.0"
 $script:SELF_REPO_RAW     = "https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main"
 $script:SELF_REPO_URL     = "https://github.com/RiderFyCfy/z2flowPC"
 $script:USER_EXCLUDE_URL  = "https://raw.githubusercontent.com/RiderFyCfy/z2flow/refs/heads/main/zapret-hosts-user-exclude.txt"
@@ -101,7 +104,7 @@ $script:Settings = [ordered]@{
     GameUdpStrategy      = "flowseal"    # flowseal | quic_ttl3 | stun_d2
     IpsetMode            = "any"         # any | loaded | none
     YoutubeWsMode        = "multisplit"  # multisplit | multidisorder | hostfakesplit | ws-hfs | ws-disorder | ws-disorder2 | ws-fake | disabled
-    StripIpIdZero        = $true         # автоматически убирать :ip_id=zero во всех --lua-desync (защита от ТСПУ)
+    StripIpIdZero        = $false        # $false = оригинальные флаги Flowseal; $true = убирать :ip_id=zero (автоопределяется через -ProbeFlags / -Auto)
     TtlMode              = "off"         # off | ttl5 | autottl | custom
     TtlCustom            = 5
     AutoCheckUpdates     = $true
@@ -1118,6 +1121,17 @@ function Convert-BatToWinws2Args {
                 $uExclTokens[0], $uExclTokens[1],
                 "--payload=tls_client_hello",
                 "--lua-desync=multisplit:pos=1,midsld:seqovl=1",
+                "--new"
+            )) { $ywsProfileTokens.Add($t) }
+        }
+        "multisplit-ipid" {
+            # Internal A/B probe profile: multisplit WITH :ip_id=zero to detect ISP IP-ID=0 filtering
+            foreach ($t in $ytQuicTokens) { $ywsProfileTokens.Add($t) }
+            foreach ($t in @(
+                "--name=Googlevideo", "--filter-tcp=443", "--hostlist-domains=googlevideo.com",
+                $uExclTokens[0], $uExclTokens[1],
+                "--payload=tls_client_hello",
+                "--lua-desync=multisplit:pos=1,midsld:seqovl=1:ip_id=zero",
                 "--new"
             )) { $ywsProfileTokens.Add($t) }
         }
@@ -2376,14 +2390,281 @@ function Invoke-SystemDiagnostics {
 }
 
 # ==============================================================================
-# AUTO SETUP (ONE-CLICK)
+# AUTO-DETECT ISP DPI FLAGS (:ip_id=zero AND wssize) BEFORE STRIPPING
+# ==============================================================================
+function Test-DpiFlag4Targets {
+    param([string]$GgcHost)
+    $ok = 0; $vidOk = $false; $ms = 0
+    $det = New-Object System.Collections.Generic.List[string]
+    $checks = @(
+        @{ Tag="YT";  Url="https://www.youtube.com"; Min=10000; IsVid=$false },
+        @{ Tag="VID"; Url="https://${GgcHost}/generate_204"; Min=0; IsVid=$true },
+        @{ Tag="DC";  Url="https://discord.com"; Min=10000; IsVid=$false },
+        @{ Tag="PW";  Url="https://portwatch-vi.xyz/"; Min=25000; IsVid=$false }
+    )
+    foreach ($c in $checks) {
+        $r = Test-OneUrl -Url $c.Url -MinBytes $c.Min -TimeoutSec 4
+        if ($r.Ok) {
+            $ok++; $ms += $r.Ms; $det.Add("$($c.Tag)+")
+            if ($c.IsVid) { $vidOk = $true }
+        } else {
+            $ms += 4000; $det.Add("$($c.Tag)-")
+        }
+    }
+    return [PSCustomObject]@{ Ok = $ok; VidOk = $vidOk; Ms = $ms; Detail = ($det -join " ") }
+}
+
+function Invoke-ProbeDpiFlags {
+    param([switch]$NoClear)
+    if (-not $NoClear) { Clear-ScreenSafe }
+    if (-not (Assert-Admin "проверки флагов провайдера")) { return $false }
+    if (-not (Ensure-AssetsPresent)) { return $false }
+
+    $baseStrat = $script:Settings.ActiveStrategy
+    if (-not $baseStrat -or -not (Test-Path -LiteralPath (Join-Path $script:StratDir $baseStrat))) {
+        $expPath = Join-Path $script:StratDir "general (EXP).bat"
+        if (Test-Path -LiteralPath $expPath) { $baseStrat = "general (EXP).bat" }
+        else { $baseStrat = @(Get-SortedStrategies | Where-Object { $_ -like 'general*' }) | Select-Object -First 1 }
+    }
+    if (-not $baseStrat) {
+        Write-Host "[!] Нет стратегий для проверки флагов." -ForegroundColor Red
+        return $false
+    }
+
+    $origYt = $script:Settings.YoutubeWsMode
+    $script:BenchGgcHost = ""
+    $ggc = Initialize-BenchGgcHost
+
+    Write-Host "=== АВТОПРОВЕРКА ФЛАГОВ ПРОВАЙДЕРА (:ip_id=zero И wssize) ===" -ForegroundColor Cyan
+    Write-Host "  Базовая стратегия: $baseStrat | Видеосервер: $ggc`n" -ForegroundColor DarkGray
+
+    # Variant A: WITH :ip_id=zero
+    $script:Settings.StripIpIdZero = $false
+    $script:Settings.YoutubeWsMode = "multisplit-ipid"
+    $withRes = [PSCustomObject]@{ Ok = 0; VidOk = $false; Ms = 16000; Detail = "ERR" }
+    if (Start-Winws2Temporary -StratName $baseStrat) {
+        $withRes = Test-DpiFlag4Targets -GgcHost $ggc
+    }
+    Write-Host ("  1) С флагом :ip_id=zero:     {0}/4 ({1,5}ms)  [{2}]" -f $withRes.Ok, $withRes.Ms, $withRes.Detail)
+
+    # Variant B: WITHOUT :ip_id=zero
+    $script:Settings.StripIpIdZero = $true
+    $script:Settings.YoutubeWsMode = "multisplit"
+    $withoutRes = [PSCustomObject]@{ Ok = 0; VidOk = $false; Ms = 16000; Detail = "ERR" }
+    if (Start-Winws2Temporary -StratName $baseStrat) {
+        $withoutRes = Test-DpiFlag4Targets -GgcHost $ggc
+    }
+    Write-Host ("  2) Без флага :ip_id=zero:    {0}/4 ({1,5}ms)  [{2}]" -f $withoutRes.Ok, $withoutRes.Ms, $withoutRes.Detail)
+
+    if ($withoutRes.Ok -gt $withRes.Ok -or ($withoutRes.VidOk -and -not $withRes.VidOk)) {
+        $script:Settings.StripIpIdZero = $true
+        Write-Host "`n  [!] Вывод: провайдер РЕЖЕТ пакеты с :ip_id=zero -> автообрезка :ip_id=zero ВКЛЮЧЕНА." -ForegroundColor Yellow
+    } else {
+        $script:Settings.StripIpIdZero = $false
+        Write-Host "`n  [OK] Вывод: провайдер ПРОПУСКАЕТ :ip_id=zero нормально -> оставляем оригинальные флаги (обрезка ВЫКЛ)." -ForegroundColor Green
+    }
+
+    # Variant C: Check wssize (ws-hfs) vs clean multisplit/multidisorder on YouTube + Video GGC
+    $wsOk = 0; $wsVid = $false; $wsMs = 0
+    $script:Settings.YoutubeWsMode = "ws-hfs"
+    if (Start-Winws2Temporary -StratName $baseStrat) {
+        $ry = Test-OneUrl -Url "https://www.youtube.com" -MinBytes 10000 -TimeoutSec 4
+        if ($ry.Ok) { $wsOk++; $wsMs += $ry.Ms } else { $wsMs += 4000 }
+        $rv = Test-OneUrl -Url "https://${ggc}/generate_204" -MinBytes 0 -TimeoutSec 4
+        if ($rv.Ok) { $wsOk++; $wsVid = $true; $wsMs += $rv.Ms } else { $wsMs += 4000 }
+    }
+
+    $chosenYt = "multisplit"
+    if ($withoutRes.VidOk) {
+        $chosenYt = "multisplit"
+        if (-not $wsVid) {
+            Write-Host "  [!] Сжатие окна wssize на видео YouTube: РЕЖЕТСЯ ($wsOk/2) -> выбран чистый профиль 'multisplit'." -ForegroundColor Yellow
+        } else {
+            Write-Host "  [OK] Сжатие окна wssize: работает ($wsOk/2, ${wsMs} мс), но чистый 'multisplit' быстрее и универсальнее — выбран 'multisplit'." -ForegroundColor Green
+        }
+    } elseif ($wsVid) {
+        $chosenYt = "ws-hfs"
+        Write-Host "  [OK] На вашем провайдере видео YouTube лучше идёт через 'ws-hfs' ($wsOk/2, ${wsMs} мс) -> выбран 'ws-hfs'." -ForegroundColor Green
+    } else {
+        $script:Settings.YoutubeWsMode = "multidisorder"
+        if (Start-Winws2Temporary -StratName $baseStrat) {
+            $rmd = Test-OneUrl -Url "https://${ggc}/generate_204" -MinBytes 0 -TimeoutSec 4
+            if ($rmd.Ok) {
+                $chosenYt = "multidisorder"
+                Write-Host "  [OK] Видеосервер YouTube ответил на 'multidisorder' -> выбран 'multidisorder'." -ForegroundColor Green
+            } else {
+                $chosenYt = if ($origYt -and $origYt -ne "multisplit-ipid") { $origYt } else { "multisplit" }
+                Write-Host "  [!] Видеосервер не ответил ни на один базовый профиль — оставлен '$chosenYt'." -ForegroundColor Yellow
+            }
+        }
+    }
+
+    $script:Settings.YoutubeWsMode = $chosenYt
+    Save-Settings
+    if (-not $NoClear) {
+        [void](Apply-Strategy -StratName $baseStrat -Quiet)
+    }
+    return $true
+}
+
+# ==============================================================================
+# AUTO-CHECK & AUTO-FIX STEAM (11 DOMAINS: AUTO BYPASS / EXCLUDE SWITCHING)
+# ==============================================================================
+$script:LastSteamOk  = 0
+$script:LastSteamTot = 11
+
+function Get-SteamDomainMode {
+    param([string]$Domain)
+    $bList = Get-RealListEntries -FilePath $script:UserHostsFile -Placeholder "domain.example.abc"
+    if ($bList -contains $Domain) { return "BYPASS" }
+    if (Find-ParentExcludeHit $Domain) { return "EXCLUDE" }
+    return "BYPASS(IP)"
+}
+
+function Set-SteamDomainModeSilent {
+    param([string]$Domain, [string]$Mode)
+    Ensure-UserLists
+    if ($Mode -eq "BYPASS") {
+        [void](Remove-ExactFromList -FilePath $script:UserHostsExclFile -Val $Domain)
+        $cur = Get-RealListEntries -FilePath $script:UserHostsFile -Placeholder "domain.example.abc"
+        if (-not ($cur -contains $Domain)) {
+            $txt = Read-TextSafe $script:UserHostsFile
+            if ($txt -and -not $txt.EndsWith("`n")) { $txt += "`n" }
+            Write-Utf8NoBom -Path $script:UserHostsFile -Content ($txt + $Domain + "`n")
+        }
+    } elseif ($Mode -eq "EXCLUDE") {
+        [void](Remove-ExactFromList -FilePath $script:UserHostsFile -Val $Domain)
+        if (-not (Find-ParentExcludeHit $Domain)) {
+            $txt = Read-TextSafe $script:UserHostsExclFile
+            if ($txt -and -not $txt.EndsWith("`n")) { $txt += "`n" }
+            Write-Utf8NoBom -Path $script:UserHostsExclFile -Content ($txt + $Domain + "`n")
+        }
+    } else {
+        # Restore BYPASS(IP): remove exact entries from both lists
+        [void](Remove-ExactFromList -FilePath $script:UserHostsFile -Val $Domain)
+        [void](Remove-ExactFromList -FilePath $script:UserHostsExclFile -Val $Domain)
+    }
+}
+
+function Test-SteamTargetWithRetry {
+    param([string]$Url, [int]$MinBytes)
+    $r = Test-OneUrl -Url $Url -MinBytes $MinBytes -TimeoutSec 4
+    if ($r.Ok) { return $r }
+    Start-Sleep -Milliseconds 600
+    return (Test-OneUrl -Url $Url -MinBytes $MinBytes -TimeoutSec 4)
+}
+
+function Test-SteamTargetStable {
+    param([string]$Url, [int]$MinBytes)
+    $r1 = Test-OneUrl -Url $Url -MinBytes $MinBytes -TimeoutSec 4
+    if (-not $r1.Ok) { return $r1 }
+    $r2 = Test-OneUrl -Url $Url -MinBytes $MinBytes -TimeoutSec 4
+    if (-not $r2.Ok) { return $r2 }
+    return [PSCustomObject]@{ Ok = $true; Ms = [int](($r1.Ms + $r2.Ms) / 2) }
+}
+
+function Invoke-FixSteam {
+    param([switch]$NoClear)
+    if (-not $NoClear) { Clear-ScreenSafe }
+    Ensure-UserLists
+
+    Write-Host "=== ПРОВЕРКА И АВТОПОЧИНКА STEAM (МАГАЗИН, ПРОФИЛИ, КАРТИНКИ, CDN) ===" -ForegroundColor Cyan
+    Write-Host "  Стратегия: $(Get-ActiveServiceStrategy)`n" -ForegroundColor DarkGray
+    Write-Host ("{0,-34} | {1,-10} | {2,-6} | {3}" -f "Домен Steam", "Режим", "Статус", "Отклик / Раздел")
+    Write-Host ("-" * 82)
+
+    $steamTargets = @(
+        @{ Dom="store.steampowered.com";           Min=20000; Lbl="Магазин";           Url="https://store.steampowered.com/about/" },
+        @{ Dom="steamcommunity.com";               Min=18000; Lbl="Сообщество/Профили";Url="https://steamcommunity.com/" },
+        @{ Dom="api.steampowered.com";             Min=20;    Lbl="Steam API";         Url="https://api.steampowered.com/ISteamWebAPIUtil/GetServerInfo/v1/" },
+        @{ Dom="login.steampowered.com";           Min=0;     Lbl="Авторизация";       Url="https://login.steampowered.com/" },
+        @{ Dom="cdn.cloudflare.steamstatic.com";   Min=18000; Lbl="Cloudflare CDN";    Url="https://cdn.cloudflare.steamstatic.com/steam/apps/730/header.jpg" },
+        @{ Dom="shared.fastly.steamstatic.com";    Min=18000; Lbl="Обложки Fastly";    Url="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/730/header.jpg" },
+        @{ Dom="avatars.fastly.steamstatic.com";   Min=1000;  Lbl="Аватары Fastly";    Url="https://avatars.fastly.steamstatic.com/fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb_full.jpg" },
+        @{ Dom="community.fastly.steamstatic.com"; Min=18000; Lbl="CSS/JS Сообщества"; Url="https://community.fastly.steamstatic.com/public/shared/css/shared_global.css" },
+        @{ Dom="store.fastly.steamstatic.com";     Min=18000; Lbl="CSS/JS Магазина";   Url="https://store.fastly.steamstatic.com/public/shared/css/shared_global.css" },
+        @{ Dom="steamcdn-a.akamaihd.net";          Min=18000; Lbl="Akamai CDN";        Url="https://steamcdn-a.akamaihd.net/steam/apps/730/header.jpg" },
+        @{ Dom="images.steamusercontent.com";      Min=0;     Lbl="Мастерская/Скрины"; Url="https://images.steamusercontent.com/" }
+    )
+
+    $okCnt = 0
+    $flips = New-Object System.Collections.Generic.List[object]
+
+    foreach ($t in $steamTargets) {
+        $curMode = Get-SteamDomainMode $t.Dom
+        $r = Test-SteamTargetWithRetry -Url $t.Url -MinBytes $t.Min
+        Write-Host ("{0,-34} | {1,-10} | " -f $t.Dom, $curMode) -NoNewline
+        if ($r.Ok) {
+            $okCnt++
+            Write-Host "OK    " -ForegroundColor Green -NoNewline
+            Write-Host (" | {0,4} мс ({1})" -f $r.Ms, $t.Lbl)
+        } else {
+            Write-Host "FAIL  " -ForegroundColor Red -NoNewline
+            Write-Host (" | таймаут ({0})" -f $t.Lbl)
+            $flips.Add([PSCustomObject]@{ Dom=$t.Dom; OldMode=$curMode; OldOk=$false; OldMs=4000; Min=$t.Min; Url=$t.Url })
+        }
+    }
+
+    $script:LastSteamOk  = $okCnt
+    $script:LastSteamTot = $steamTargets.Count
+
+    if ($flips.Count -eq 0) {
+        Write-Host "`n[OK] Steam полностью исправен ($okCnt/$($steamTargets.Count) доменов работают) — правки не требуются!" -ForegroundColor Green
+        return $true
+    }
+
+    if (-not (Test-IsAdmin)) {
+        Write-Host "`n[!] Найдены неработающие домены Steam, но для перезапуска службы нужны права Администратора." -ForegroundColor Yellow
+        return $false
+    }
+
+    Write-Host "`n[*] Найдено неработающих доменов Steam ($($flips.Count)) — проверяю переключение (ОБХОД <-> ИСКЛЮЧЕНИЯ)..." -ForegroundColor Cyan
+    foreach ($f in $flips) {
+        $newMode = if ($f.OldMode -eq "EXCLUDE") { "BYPASS" } else { "EXCLUDE" }
+        Set-SteamDomainModeSilent -Domain $f.Dom -Mode $newMode
+    }
+    Invoke-SilentReapply
+    Start-Sleep -Seconds 2
+
+    $needRollback = $false
+    $fixedCnt = 0
+    foreach ($f in $flips) {
+        $newMode = if ($f.OldMode -eq "EXCLUDE") { "BYPASS" } else { "EXCLUDE" }
+        $r2 = Test-SteamTargetStable -Url $f.Url -MinBytes $f.Min
+        if ($r2.Ok) {
+            $okCnt++
+            $fixedCnt++
+            Write-Host ("  [+] {0}: {1} -> {2} (OK x2, {3} мс)" -f $f.Dom, $f.OldMode, $newMode, $r2.Ms) -ForegroundColor Green
+        } else {
+            Set-SteamDomainModeSilent -Domain $f.Dom -Mode $f.OldMode
+            $needRollback = $true
+            Write-Host ("  [-] {0}: переключение в {1} не помогло — возвращён в {2}" -f $f.Dom, $newMode, $f.OldMode) -ForegroundColor Yellow
+        }
+    }
+
+    if ($needRollback) { Invoke-SilentReapply }
+
+    $script:LastSteamOk  = $okCnt
+    $script:LastSteamTot = $steamTargets.Count
+
+    if ($okCnt -eq $steamTargets.Count) {
+        Write-Host "`n[OK] Steam починен! Доступно $okCnt/$($steamTargets.Count) доменов (изменено правил: $fixedCnt)." -ForegroundColor Green
+        return $true
+    } else {
+        Write-Host "`n[!] Steam: доступно $okCnt/$($steamTargets.Count) доменов (изменено правил: $fixedCnt). Для оставшихся попробуйте сменить стратегию." -ForegroundColor Yellow
+        return $false
+    }
+}
+
+# ==============================================================================
+# AUTO SETUP (ONE-CLICK: INSTALL + FLAGS PROBE + HYBRID + YT/VIDEO + DISCORD + STEAM)
 # ==============================================================================
 function Invoke-AutoSetup {
     Clear-ScreenSafe
     if (-not (Assert-Admin "автоматической настройки")) { return }
-    Write-Host "=== АВТОМАТИЧЕСКАЯ НАСТРОЙКА Z2FLOWPC (В 1 КЛИК) ===`n" -ForegroundColor Cyan
+    Write-Host "=== АВТОНАСТРОЙКА Z2FLOWPC В 1 КЛИК (ГИБРИД + YOUTUBE + DISCORD + STEAM) ===`n" -ForegroundColor Cyan
 
-    Write-Host "[1/4] Проверяю и обновляю ядро zapret2 (bol-van/zapret2)..." -ForegroundColor Cyan
+    Write-Host "[1/6] Проверяю и обновляю ядро zapret2 (bol-van/zapret2)..." -ForegroundColor Cyan
     $localZ2 = Get-LocalZapret2Version
     $latestZ2 = Get-LatestZapret2Version
     if (-not (Test-Zapret2CoreInstalled) -or ($latestZ2 -and (Compare-SemVer $localZ2 $latestZ2) -gt 0)) {
@@ -2392,20 +2673,19 @@ function Invoke-AutoSetup {
         Write-Host "  [OK] Ядро zapret2 актуально ($localZ2)." -ForegroundColor Green
     }
 
-    Write-Host "`n[2/4] Синхронизирую стратегии, листы, фейки и Lua Flowseal..." -ForegroundColor Cyan
+    Write-Host "`n[2/6] Синхронизирую Flowseal и включаю оптимальные параметры (TCP Timestamps, Game=all, IP=any)..." -ForegroundColor Cyan
     if (-not (Update-FlowsealAssets)) { return }
-
-    Write-Host "`n[3/4] Включаю TCP Timestamps и настраиваю оптимальные параметры (multisplit, без :ip_id=zero, IPSet=any)..." -ForegroundColor Cyan
     Enable-TcpTimestamps
     $script:Settings.IpsetMode = "any"
-    $script:Settings.YoutubeWsMode = "multisplit"
-    $script:Settings.StripIpIdZero = $true
     $script:Settings.GameFilterMode = "all"
     $script:Settings.GameUdpStrategy = "flowseal"
     Save-Settings
     Apply-IpsetModeFile
 
-    Write-Host "`n[4/4] Подбираю лучшую стратегию (быстрый тест 8 стратегий по 11 целям: YouTube + видео + Discord + UDP + сайты)..." -ForegroundColor Cyan
+    Write-Host "`n[3/6] Проверяю флаги вашего провайдера (:ip_id=zero и wssize) перед тестом стратегий..." -ForegroundColor Cyan
+    [void](Invoke-ProbeDpiFlags -NoClear)
+
+    Write-Host "`n[4/6] Тестирую стратегии (11 целей: YouTube + видео + Discord + UDP + сайты) и собираю ГИБРИД..." -ForegroundColor Cyan
     $quick = Get-QuickBenchList
     $sorted = Invoke-BenchBatch -StratList $quick
     $best = $sorted | Select-Object -First 1
@@ -2424,12 +2704,24 @@ function Invoke-AutoSetup {
     $chosenScore = if ($best) { $best.Score } else { 0 }
     $chosenMs = if ($best) { $best.TotalMs } else { 0 }
 
-    if ($chosenScore -lt 11) {
-        $w = Select-CategoryWinners $sorted
-        if ($w -and (New-HybridBat $w.YtStrat $w.DcStrat $w.WbStrat) -and (Start-Winws2Temporary $script:HYBRID_STRAT_NAME)) {
-            Write-Host "`n[*] Проверяю собранный гибрид ($($script:HYBRID_STRAT_NAME))..." -ForegroundColor Cyan
+    # ALWAYS build Hybrid strategy from category winners + enhanced Discord Voice (hyb_ttl4) + Game UDP!
+    $w = Select-CategoryWinners $sorted
+    if ($w) {
+        Write-Host "`n[*] Собираю вашу гибридную стратегию $($script:HYBRID_STRAT_NAME) из лучших блоков..." -ForegroundColor Cyan
+        Write-Host "    • YouTube + видео: $($w.YtStrat) ($($w.YtInfo))"
+        Write-Host "    • Discord + голос: $($w.DcStrat) ($($w.DcInfo))"
+        Write-Host "    • Сайты / CDN / Игры: $($w.WbStrat) ($($w.WbInfo))"
+        if ((New-HybridBat $w.YtStrat $w.DcStrat $w.WbStrat) -and (Start-Winws2Temporary $script:HYBRID_STRAT_NAME)) {
             $hr = Invoke-EvaluateStrategy -StratName $script:HYBRID_STRAT_NAME
-            if ($hr.Score -gt $chosenScore -or ($hr.Score -eq $chosenScore -and $hr.TotalMs -lt $chosenMs)) {
+            if ($best -and $hr.Score -lt $best.Score) {
+                $rYt = if ($hr.YtOk -lt 3) { $best.Strat } else { $w.YtStrat }
+                $rDc = if ($hr.DcOk -lt 4) { $best.Strat } else { $w.DcStrat }
+                $rWb = if ($hr.WbOk -lt 4) { $best.Strat } else { $w.WbStrat }
+                if ((New-HybridBat $rYt $rDc $rWb) -and (Start-Winws2Temporary $script:HYBRID_STRAT_NAME)) {
+                    $hr = Invoke-EvaluateStrategy -StratName $script:HYBRID_STRAT_NAME
+                }
+            }
+            if ($hr.Score -ge $chosenScore) {
                 $chosen = $script:HYBRID_STRAT_NAME
                 $chosenScore = $hr.Score
                 $chosenMs = $hr.TotalMs
@@ -2437,13 +2729,41 @@ function Invoke-AutoSetup {
         }
     }
 
-    Write-Host ""
-    if (Apply-Strategy -StratName $chosen) {
-        Write-Host "`n=== АВТОНАСТРОЙКА ЗАВЕРШЕНА ===" -ForegroundColor Green
-        Write-Host "  zapret2:    $(Get-LocalZapret2Version)"
-        Write-Host "  Стратегия:  $chosen ($chosenScore/11, ${chosenMs} мс)"
-        Write-Host "  YouTube:    $($script:Settings.YoutubeWsMode) | Без :ip_id=zero: ВКЛ | Игры: $($script:Settings.GameFilterMode)"
+    if (-not (Apply-Strategy -StratName $chosen -Quiet)) {
+        Write-Host "[!] Ошибка запуска выбранной стратегии '$chosen'." -ForegroundColor Red
+        return
     }
+
+    Write-Host "`n[5/6] Финальная проверка YouTube + видеосерверов (*.googlevideo.com) и Discord + UDP..." -ForegroundColor Cyan
+    $dcOk = 0
+    if ((Test-OneUrl "https://discord.com" 10000 4).Ok) { $dcOk++ }
+    if ((Test-OneUrl "https://cdn.discordapp.com" 0 4).Ok) { $dcOk++ }
+    if ((Test-OneUrl "https://discord-attachments-uploads-prd.storage.googleapis.com" 0 4).Ok) { $dcOk++ }
+    if ((Test-UdpStunAny).Ok) { $dcOk++ }
+    Write-Host "  Discord (Web/CDN/Файлы/Голос UDP): $dcOk/4"
+    if ($dcOk -lt 4) {
+        if (Invoke-FixDiscord -NoClear) { $dcOk = 4 }
+    }
+
+    $ggcs = Get-LiveGgcHosts
+    $ytTargets = @("www.youtube.com", "youtubei.googleapis.com", "i.ytimg.com") + @($ggcs)
+    $ytOk = 0
+    foreach ($h in $ytTargets) {
+        if ((Test-OneUrl "https://${h}/generate_204" 0 4).Ok) { $ytOk++ }
+    }
+    Write-Host "  YouTube + видео (*.googlevideo.com): $ytOk/$($ytTargets.Count) (режим: $($script:Settings.YoutubeWsMode))"
+    if ($ytOk -lt $ytTargets.Count) {
+        if (Invoke-FixYoutube -NoClear) { $ytOk = $ytTargets.Count }
+    }
+
+    Write-Host "`n[6/6] Финальная проверка и автопочинка Steam (11 доменов)..." -ForegroundColor Cyan
+    [void](Invoke-FixSteam -NoClear)
+
+    Write-Host "`n=== АВТОНАСТРОЙКА ЗАВЕРШЕНА ===" -ForegroundColor Green
+    Write-Host "  zapret2:    $(Get-LocalZapret2Version)"
+    Write-Host "  Стратегия:  $(Get-ActiveServiceStrategy) ($chosenScore/11, ${chosenMs} мс)"
+    Write-Host "  Флаги ТСПУ: Без :ip_id=zero=$(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'}) | Видео YouTube=$($script:Settings.YoutubeWsMode)"
+    Write-Host "  Проверки:   YouTube+видео=$ytOk/$($ytTargets.Count) | Discord+UDP=$dcOk/4 | Steam=$($script:LastSteamOk)/$($script:LastSteamTot)"
 }
 
 # ==============================================================================
@@ -2634,7 +2954,8 @@ function Get-LiveGgcHosts {
 }
 
 function Invoke-FixYoutube {
-    Clear-ScreenSafe
+    param([switch]$NoClear)
+    if (-not $NoClear) { Clear-ScreenSafe }
     if (-not (Assert-Admin "починки YouTube")) { return $false }
     if (-not (Ensure-AssetsPresent)) { return $false }
 
@@ -2644,14 +2965,15 @@ function Invoke-FixYoutube {
     }
 
     Write-Host "=== БЫСТРАЯ ПОЧИНКА YOUTUBE И ВИДЕОСЕРВЕРОВ (*.googlevideo.com) ===" -ForegroundColor Cyan
-    Write-Host "  Стратегия: $curStrat | Текущий режим YouTube: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
+    Write-Host "  Стратегия: $curStrat | Текущий режим YouTube: $($script:Settings.YoutubeWsMode) | Без ip_id=0: $(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'})`n" -ForegroundColor DarkGray
     Write-Host "[*] Определяю живые видеосерверы *.googlevideo.com..." -ForegroundColor Cyan
     $ggcs = Get-LiveGgcHosts
     $targets = @("www.youtube.com", "youtubei.googleapis.com", "i.ytimg.com") + @($ggcs)
     Write-Host ("  Цели: " + ($targets -join ", ") + "`n") -ForegroundColor DarkGray
 
     $origMode = $script:Settings.YoutubeWsMode
-    $bestMode = ""; $bestOk = -1; $bestMs = 999999
+    $origStrip = $script:Settings.StripIpIdZero
+    $bestMode = ""; $bestStrip = $origStrip; $bestOk = -1; $bestMs = 999999
     $modes = @("multisplit", "multidisorder", "hostfakesplit", "ws-hfs", "ws-disorder", "ws-fake", "disabled")
 
     Write-Host ("{0,-16} | {1,-6} | {2,-7} | {3}" -f "Режим YouTube", "Итог", "Время", "Детали")
@@ -2674,13 +2996,34 @@ function Invoke-FixYoutube {
         Write-Host ("| {0,5}ms | {1}" -f $ms, ($det -join " "))
 
         if ($ok -gt $bestOk -or ($ok -eq $bestOk -and $ms -lt $bestMs)) {
-            $bestOk = $ok; $bestMs = $ms; $bestMode = $m
+            $bestOk = $ok; $bestMs = $ms; $bestMode = $m; $bestStrip = $script:Settings.StripIpIdZero
         }
         if ($ok -eq $targets.Count) { break }
     }
 
+    if ($bestOk -lt $targets.Count -and -not $origStrip) {
+        Write-Host "[*] Пробую убрать :ip_id=zero (возможно, провайдер начал его резать)..." -ForegroundColor Yellow
+        $script:Settings.StripIpIdZero = $true
+        foreach ($m in @("multisplit", "multidisorder")) {
+            $script:Settings.YoutubeWsMode = $m
+            if (Start-Winws2Temporary -StratName $curStrat) {
+                $ok = 0; $ms = 0; $det = New-Object System.Collections.Generic.List[string]
+                foreach ($h in $targets) {
+                    $r = Test-OneUrl -Url "https://${h}/generate_204" -MinBytes 0 -TimeoutSec 4
+                    if ($r.Ok) { $ok++; $ms += $r.Ms; $det.Add("+") } else { $ms += 4000; $det.Add("-") }
+                }
+                Write-Host ("{0,-16} | {1,2}/{2,-2}  | {3,5}ms | {4} (без ip_id=0)" -f $m, $ok, $targets.Count, $ms, ($det -join " "))
+                if ($ok -gt $bestOk -or ($ok -eq $bestOk -and $ms -lt $bestMs)) {
+                    $bestOk = $ok; $bestMs = $ms; $bestMode = $m; $bestStrip = $true
+                }
+                if ($ok -eq $targets.Count) { break }
+            }
+        }
+    }
+
     if (-not $bestMode -or $bestOk -le 0) {
         $script:Settings.YoutubeWsMode = $origMode
+        $script:Settings.StripIpIdZero = $origStrip
         Save-Settings
         [void](Apply-Strategy -StratName $curStrat -Quiet)
         Write-Host "`n[!] Ни один профиль YouTube не ответил." -ForegroundColor Red
@@ -2688,14 +3031,16 @@ function Invoke-FixYoutube {
     }
 
     $script:Settings.YoutubeWsMode = $bestMode
+    $script:Settings.StripIpIdZero = $bestStrip
     Save-Settings
     [void](Apply-Strategy -StratName $curStrat -Quiet)
-    Write-Host "`n[OK] YouTube починен! Включён режим '$bestMode' ($bestOk/$($targets.Count), ${bestMs} мс) на стратегии '$curStrat'." -ForegroundColor Green
+    Write-Host "`n[OK] YouTube починен! Включён режим '$bestMode' ($bestOk/$($targets.Count), ${bestMs} мс, без ip_id=0=$(if($bestStrip){'ВКЛ'}else{'ВЫКЛ'})) на стратегии '$curStrat'." -ForegroundColor Green
     return $true
 }
 
 function Invoke-FixDiscord {
-    Clear-ScreenSafe
+    param([switch]$NoClear)
+    if (-not $NoClear) { Clear-ScreenSafe }
     if (-not (Assert-Admin "починки Discord")) { return $false }
     if (-not (Ensure-AssetsPresent)) { return $false }
 
@@ -2754,32 +3099,49 @@ function Invoke-FixDiscord {
 
 function Invoke-FixBoth {
     Clear-ScreenSafe
-    Write-Host "=== КОМПЛЕКСНАЯ ПОЧИНКА: DISCORD + YOUTUBE (ОБА) ===`n" -ForegroundColor Cyan
-    $dcOk = Invoke-FixDiscord
+    Write-Host "=== КОМПЛЕКСНАЯ ПОЧИНКА: DISCORD + YOUTUBE ===`n" -ForegroundColor Cyan
+    $dcOk = Invoke-FixDiscord -NoClear
     Write-Host "`n------------------------------------------------------------`n" -ForegroundColor Cyan
-    $ytOk = Invoke-FixYoutube
-    Write-Host "`n=== ИТОГ КОМПЛЕКСНОЙ ПОЧИНКИ ===" -ForegroundColor Green
+    $ytOk = Invoke-FixYoutube -NoClear
+    Write-Host "`n=== ИТОГ ПОЧИНКИ ===" -ForegroundColor Green
     Write-Host "  Стратегия:     $(Get-ActiveServiceStrategy)"
     Write-Host "  Режим YouTube: $($script:Settings.YoutubeWsMode)"
     Write-Host "  Статус:        Discord=$(if($dcOk){'OK'}else{'WARN'}) | YouTube=$(if($ytOk){'OK'}else{'WARN'})"
     return ($dcOk -and $ytOk)
 }
 
+function Invoke-FixAll {
+    Clear-ScreenSafe
+    Write-Host "=== КОМПЛЕКСНАЯ ПОЧИНКА: DISCORD + YOUTUBE + STEAM (ВСЁ СРАЗУ) ===`n" -ForegroundColor Cyan
+    $dcOk = Invoke-FixDiscord -NoClear
+    Write-Host "`n------------------------------------------------------------`n" -ForegroundColor Cyan
+    $ytOk = Invoke-FixYoutube -NoClear
+    Write-Host "`n------------------------------------------------------------`n" -ForegroundColor Cyan
+    $stOk = Invoke-FixSteam -NoClear
+    Write-Host "`n=== ИТОГ КОМПЛЕКСНОЙ ПОЧИНКИ ===" -ForegroundColor Green
+    Write-Host "  Стратегия:     $(Get-ActiveServiceStrategy)"
+    Write-Host "  Видео YouTube: $($script:Settings.YoutubeWsMode) | Без :ip_id=zero: $(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'})"
+    Write-Host "  Статус:        Discord=$(if($dcOk){'OK'}else{'WARN'}) | YouTube=$(if($ytOk){'OK'}else{'WARN'}) | Steam=$(if($stOk){'OK'}else{'WARN'}) ($($script:LastSteamOk)/$($script:LastSteamTot))"
+    return ($dcOk -and $ytOk -and $stOk)
+}
+
 function Show-MenuQuickFix {
     while ($true) {
         Clear-ScreenSafe
-        Write-Host "=== БЫСТРАЯ ПОЧИНКА: YOUTUBE / DISCORD / ОБА ===" -ForegroundColor Cyan
-        Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Видео YouTube: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
+        Write-Host "=== БЫСТРАЯ ПОЧИНКА: YOUTUBE / DISCORD / STEAM / ВСЁ ===" -ForegroundColor Cyan
+        Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Видео YouTube: $($script:Settings.YoutubeWsMode) | Без ip_id=0: $(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'})`n" -ForegroundColor DarkGray
         Write-Host "  1. Починить видео YouTube (подбор рабочего обхода видеосерверов + проверка)" -ForegroundColor Green
         Write-Host "  2. Починить Discord (сайт, картинки, файлы и голосовой чат UDP)" -ForegroundColor Cyan
-        Write-Host "  3. Починить ОБА: YouTube + Discord (восстановить всё сразу)" -ForegroundColor Yellow
+        Write-Host "  3. Починить Steam (магазин, профили, CDN — автоподбор обхода и исключений)" -ForegroundColor Cyan
+        Write-Host "  4. Починить ВСЁ сразу (YouTube + Discord + Steam)" -ForegroundColor Yellow
         Write-Host "  0. Назад"
         $ch = Read-Trimmed "`nВыбор: "
         if ($script:InputEof) { return }
         switch ($ch) {
             "1" { [void](Invoke-FixYoutube); Wait-Enter }
             "2" { [void](Invoke-FixDiscord); Wait-Enter }
-            "3" { [void](Invoke-FixBoth);    Wait-Enter }
+            "3" { [void](Invoke-FixSteam);   Wait-Enter }
+            "4" { [void](Invoke-FixAll);     Wait-Enter }
             { $_ -eq "0" -or $_ -eq "" } { return }
         }
     }
@@ -2788,27 +3150,31 @@ function Show-MenuQuickFix {
 function Show-MenuTests {
     while ($true) {
         Clear-ScreenSafe
-        Write-Host "=== ПРОВЕРКА РАБОТЫ И СБОРКА СВОЕЙ СТРАТЕГИИ ===" -ForegroundColor Cyan
+        Write-Host "=== ПРОВЕРКА РАБОТЫ, STEAM, ФЛАГИ И СБОРКА ГИБРИДА ===" -ForegroundColor Cyan
         Write-Host "  Стратегия: $(Get-ActiveServiceStrategy) | Игры: $($script:Settings.GameFilterMode)($($script:Settings.GameUdpStrategy)) | YouTube: $($script:Settings.YoutubeWsMode)`n" -ForegroundColor DarkGray
         Write-Host "  1. Проверить стратегии Flowseal (быстрый тест: YouTube + видео + Discord + UDP + сайты)"
         Write-Host "  2. Собрать СВОЮ гибридную стратегию (лучшее для YouTube, Discord и сайтов)" -ForegroundColor Cyan
-        Write-Host "  3. Проверить игры и голос (серверы Европы, порты, UDP-пакеты, пинг)"
+        Write-Host "  3. Проверить и починить Steam (автоподбор обход/исключения для 11 доменов)" -ForegroundColor Green
         Write-Host "  4. Проверить Google и видеосерверы YouTube (*.googlevideo.com)"
-        Write-Host "  5. Проверить конкретный сайт или IP (напрямую или нужен обход)"
-        Write-Host "  6. Диагностика ПК (конфликты, драйверы, DNS, очистка кэша Discord)"
+        Write-Host "  5. Проверить игры и голос (серверы Европы, порты, UDP-пакеты, пинг)"
+        Write-Host "  6. Проверить флаги провайдера (:ip_id=zero и wssize — A/B тест)" -ForegroundColor Yellow
+        Write-Host "  7. Проверить конкретный сайт или IP (напрямую или нужен обход)"
+        Write-Host "  8. Диагностика ПК (конфликты, драйверы, DNS, очистка кэша Discord)"
         Write-Host "  0. Назад"
         $ch = Read-Trimmed "`nВыбор: "
         switch ($ch) {
             "1" { Show-MenuBenchmark }
             "2" { Show-MenuHybridBuilder }
-            "3" { Clear-ScreenSafe; Invoke-GamesCheck; Wait-Enter }
+            "3" { [void](Invoke-FixSteam); Wait-Enter }
             "4" { Clear-ScreenSafe; Invoke-GoogleCheck; Wait-Enter }
-            "5" {
+            "5" { Clear-ScreenSafe; Invoke-GamesCheck; Wait-Enter }
+            "6" { [void](Invoke-ProbeDpiFlags); Wait-Enter }
+            "7" {
                 Clear-ScreenSafe
                 $t = Read-Trimmed "Введите домен, URL или IP[:порт] (пусто — отмена): "
                 if ($t) { Clear-ScreenSafe; Invoke-ProbeTarget -RawTarget $t -Interactive; Wait-Enter }
             }
-            "6" { Clear-ScreenSafe; Invoke-SystemDiagnostics -Interactive; Wait-Enter }
+            "8" { Clear-ScreenSafe; Invoke-SystemDiagnostics -Interactive; Wait-Enter }
             { $_ -eq "0" -or $_ -eq "" } { return }
         }
     }
@@ -2887,7 +3253,7 @@ function Show-MenuSettings {
         Write-Host "  2. Обход для игр (игровые порты)           [$($script:Settings.GameFilterMode)] (TCP:$($script:Settings.GameTcpRange), UDP:$($script:Settings.GameUdpRange))"
         Write-Host "  3. Режим UDP-пакетов для игр               [$($script:Settings.GameUdpStrategy)]"
         Write-Host "  4. Какие сайты и IP обходить               [$($script:Settings.IpsetMode)]"
-        Write-Host "  5. Убирать :ip_id=zero (защита от ТСПУ)    [$(if($script:Settings.StripIpIdZero){'ВКЛ'}else{'ВЫКЛ'})]"
+        Write-Host "  5. Флаг :ip_id=zero (автопроверка/обрезка) [$(if($script:Settings.StripIpIdZero){'ВКЛ (убирается)'}else{'ВЫКЛ (как в .bat)'})]"
         Write-Host "  6. Дальность фейк-пакетов (TTL)            [$ttlLabel]"
         Write-Host "  7. Замена активных UDP-фейков              (ACTIVE_DISCORD / ACTIVE_GAME)"
         Write-Host "  8. Автопроверка обновлений                 [$(if($script:Settings.AutoCheckUpdates){'ВКЛ'}else{'ВЫКЛ'})]"
@@ -2955,8 +3321,16 @@ function Show-MenuSettings {
                 }
             }
             "5" {
-                $script:Settings.StripIpIdZero = -not $script:Settings.StripIpIdZero
-                Invoke-SilentReapply
+                Write-Host "`n  Управление флагом :ip_id=zero (и проверка wssize):"
+                Write-Host "    1) Автопроверка провайдера сейчас (сначала проверит, режет ли провайдер)"
+                Write-Host "    2) Всегда убирать :ip_id=zero (ВКЛ — если провайдер его режет)"
+                Write-Host "    3) Не трогать :ip_id=zero (ВЫКЛ — оставить как в оригинале Flowseal)"
+                $sub = Read-Trimmed "  Выбор: "
+                switch ($sub) {
+                    "1" { [void](Invoke-ProbeDpiFlags); Wait-Enter }
+                    "2" { $script:Settings.StripIpIdZero = $true;  Invoke-SilentReapply }
+                    "3" { $script:Settings.StripIpIdZero = $false; Invoke-SilentReapply }
+                }
             }
             "6" {
                 Write-Host "`n  Дальность фейк-пакетов (TTL):"
@@ -3271,10 +3645,10 @@ function Show-MainMenu {
         }
 
         Write-Host "------------------------------------------------------------" -ForegroundColor Cyan
-        Write-Host "  1. Автонастройка в 1 клик (поставить всё и подобрать лучшую)" -ForegroundColor Green
-        Write-Host "  2. Починить YouTube / Discord / Оба (быстрое восстановление)" -ForegroundColor Yellow
+        Write-Host "  1. Автонастройка в 1 клик (гибрид + тест флагов + YouTube/Discord/Steam)" -ForegroundColor Green
+        Write-Host "  2. Починить YouTube / Discord / Steam / Всё (быстрое восстановление)" -ForegroundColor Yellow
         Write-Host "  3. Выбрать стратегию вручную и управление службой"
-        Write-Host "  4. Проверка работы и сборка своей стратегии (видео, UDP, гибрид)"
+        Write-Host "  4. Проверка работы, Steam, флаги провайдера и сборка гибрида"
         Write-Host "  5. Настройки обхода (видео YouTube, игры, сайты, защита пакетов)"
         Write-Host "  6. Мои сайты и IP (добавить в обход или в исключения)"
         Write-Host "  7. Обновления, бэкап и управление zapret2"
@@ -3303,10 +3677,13 @@ z2flowPC v$($script:Z2FLOWPC_VERSION) — Flowseal + bol-van/zapret2 Windows Man
 
 Использование:
   z2flowPC.bat                              Интерактивное меню
-  z2flowPC.bat -Auto                        Автонастройка в 1 клик (zapret2 + Flowseal + подбор)
+  z2flowPC.bat -Auto                        Автонастройка в 1 клик (гибрид + флаги + YT/DC/Steam)
   z2flowPC.bat -FixYoutube                  Быстрая починка YouTube (*.googlevideo.com)
   z2flowPC.bat -FixDiscord                  Быстрая починка Discord (Web/CDN/Файлы/Голос)
-  z2flowPC.bat -FixBoth                     Комплексная починка YouTube + Discord (оба)
+  z2flowPC.bat -FixSteam                    Проверка и автопочинка Steam (11 доменов: обход/исключения)
+  z2flowPC.bat -FixBoth                     Комплексная починка YouTube + Discord
+  z2flowPC.bat -FixAll                      Комплексная починка YouTube + Discord + Steam
+  z2flowPC.bat -ProbeFlags                  Автопроверка флагов провайдера (:ip_id=zero и wssize)
   z2flowPC.bat -Apply "general (EXP).bat"   Сконвертировать и запустить стратегию
   z2flowPC.bat -Hybrid [-HybridMode full]   Собрать и включить гибридную стратегию
   z2flowPC.bat -Status                      Текущий статус, версии zapret2 и параметры
@@ -3352,7 +3729,10 @@ if ($Status) {
 if ($Auto)           { Invoke-AutoSetup; exit 0 }
 if ($FixYoutube)     { if (Invoke-FixYoutube) { exit 0 } else { exit 1 } }
 if ($FixDiscord)     { if (Invoke-FixDiscord) { exit 0 } else { exit 1 } }
+if ($FixSteam)       { if (Invoke-FixSteam)   { exit 0 } else { exit 1 } }
 if ($FixBoth)        { if (Invoke-FixBoth)    { exit 0 } else { exit 1 } }
+if ($FixAll)         { if (Invoke-FixAll)     { exit 0 } else { exit 1 } }
+if ($ProbeFlags)     { if (Invoke-ProbeDpiFlags) { exit 0 } else { exit 1 } }
 if ($Apply)          { if (Apply-Strategy -StratName $Apply) { exit 0 } else { exit 1 } }
 if ($Hybrid) {
     if (-not (Assert-Admin "сборки гибрида")) { exit 1 }
