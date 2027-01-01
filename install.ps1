@@ -1,4 +1,4 @@
-﻿# z2flowPC One-Liner Installer
+# z2flowPC One-Liner Installer
 # Usage: irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +50,7 @@ foreach ($f in $files) {
         }
     }
     Move-Item -Path $tmp -Destination $f.Local -Force
+    Unblock-File -LiteralPath $f.Local -ErrorAction SilentlyContinue
 }
 
 # Create Desktop shortcut
@@ -69,4 +70,5 @@ try {
 
 Write-Host "[OK] z2flowPC установлен в $InstallDir" -ForegroundColor Green
 Write-Host "[*] Запускаю z2flowPC..." -ForegroundColor Cyan
-& (Join-Path $InstallDir "z2flowPC.ps1")
+$mainPs1 = Join-Path $InstallDir "z2flowPC.ps1"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $mainPs1
