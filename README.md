@@ -1,4 +1,4 @@
-# z2flowPC v1.3.1 — Flowseal + bol-van/zapret2 Manager для Windows
+# z2flowPC v1.3.2 — Flowseal + bol-van/zapret2 Manager для Windows
 
 Консольный менеджер, конструктор гибридных стратегий и автообновлятор ядра [bol-van/zapret2](https://github.com/bol-van/zapret2) (`winws2.exe`) с полной поддержкой стратегий, списков, фейков и Lua-скриптов [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) для Windows 10/11 (x64).
 
@@ -45,6 +45,10 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 ---
 
 ## Ключевые возможности
+
+### Автопроверка обновлений при каждом открытии окна (`v1.3.2`)
+- При каждом открытии `z2flowPC` сразу проверяет актуальные версии самого `z2flowPC` и ядра `zapret2` (`bol-van/zapret2`).
+- Если вышла новая версия — сразу выводит предупреждение и спрашивает **`Обновить сейчас? [y/n]`**; при ответе `y` скачивает обновление, проверяет синтаксис и автоматически перезапускает окно уже в новой версии (отключается флагом `-NoUpdateCheck` или в `п. 5 -> п. 8`).
 
 ### Автоочистка других сборок zapret / GoodbyeDPI (`v1.3.1`)
 - При установке (`install.ps1`), автонастройке (`-Auto`), тестах и применении стратегии `z2flowPC` автоматически закрывает сторонние процессы (`winws.exe`, `winws2.exe`, `goodbyedpi.exe`, `ciadpi.exe` и окна `.bat` из других папок вроде `zapret-discord-youtube-*`) и убирает их из автозапуска (службы Windows, `HKCU/HKLM Run`, папки `Startup`, Планировщик задач, а также зависший драйвер `WinDivert` из чужой папки), не удаляя сами файлы пользователя.

@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    z2flowPC v1.3.1 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
+    z2flowPC v1.3.2 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
     Repository: https://github.com/RiderFyCfy/z2flowPC
 .DESCRIPTION
     Полнофункциональный консольный менеджер zapret2 (winws2.exe) для Windows 10/11
@@ -56,7 +56,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyCon
 # ==============================================================================
 # CONSTANTS & PATHS
 # ==============================================================================
-$script:Z2FLOWPC_VERSION  = "1.3.1"
+$script:Z2FLOWPC_VERSION  = "1.3.2"
 $script:SELF_REPO_RAW     = "https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main"
 $script:SELF_REPO_URL     = "https://github.com/RiderFyCfy/z2flowPC"
 $script:USER_EXCLUDE_URL  = "https://raw.githubusercontent.com/RiderFyCfy/z2flow/refs/heads/main/zapret-hosts-user-exclude.txt"
@@ -386,6 +386,67 @@ function Update-VersionCacheIfStale {
     if ($sf) { $script:Settings.CachedSelfLatest = $sf }
     $script:Settings.LastUpdateCheckUtc = [DateTime]::UtcNow.ToString("o")
     Save-Settings
+}
+
+function Read-YesNoStrict {
+    param([string]$Prompt)
+    while ($true) {
+        $ans = Read-Trimmed $Prompt
+        if ($script:InputEof) { return $false }
+        if (Test-IsYes $ans) { return $true }
+        if (Test-IsNo  $ans) { return $false }
+        Write-Host "  Пожалуйста, введите y (да) или n (нет)." -ForegroundColor DarkGray
+    }
+}
+
+function Invoke-StartupUpdateCheck {
+    if ($NoUpdateCheck -or -not $script:Settings.AutoCheckUpdates) { return }
+    Write-Host "[*] Проверяю обновления z2flowPC и ядра zapret2..." -ForegroundColor DarkGray
+
+    $remoteSelf = Get-LatestSelfVersion
+    if ($remoteSelf) { $script:Settings.CachedSelfLatest = $remoteSelf }
+
+    $remoteZ2 = Get-LatestZapret2Version
+    if ($remoteZ2) { $script:Settings.CachedZapret2Latest = $remoteZ2 }
+
+    $script:Settings.LastUpdateCheckUtc = [DateTime]::UtcNow.ToString("o")
+    Save-Settings
+
+    # 1. Check z2flowPC self-update first
+    if ($remoteSelf -and (Compare-SemVer $script:Z2FLOWPC_VERSION $remoteSelf) -gt 0) {
+        Clear-ScreenSafe
+        Write-Host "============================================================" -ForegroundColor Yellow
+        Write-Host "   ДОСТУПНО ОБНОВЛЕНИЕ Z2FLOWPC!" -ForegroundColor Yellow
+        Write-Host "   Установлена: v$($script:Z2FLOWPC_VERSION)  ->  Новая версия: v$remoteSelf" -ForegroundColor White
+        Write-Host "============================================================" -ForegroundColor Yellow
+        Write-Host ""
+        if (Read-YesNoStrict "Обновить z2flowPC сейчас? [y/n]: ") {
+            if (Update-SelfFromGitHub) {
+                Write-Host "[*] Перезапускаю z2flowPC в новую версию v$remoteSelf..." -ForegroundColor Cyan
+                Start-Sleep -Milliseconds 600
+                $selfPath = Join-Path $script:RootDir "z2flowPC.ps1"
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $selfPath -NoUpdateCheck
+                exit $LASTEXITCODE
+            } else {
+                Wait-Enter
+            }
+        }
+    }
+
+    # 2. Check bol-van/zapret2 core update if zapret2 is already installed
+    $localZ2 = Get-LocalZapret2Version
+    if ($remoteZ2 -and $localZ2 -and (Test-Zapret2CoreInstalled) -and (Compare-SemVer $localZ2 $remoteZ2) -gt 0) {
+        Clear-ScreenSafe
+        Write-Host "============================================================" -ForegroundColor Yellow
+        Write-Host "   ДОСТУПНО ОБНОВЛЕНИЕ ЯДРА ZAPRET2 (bol-van/zapret2)!" -ForegroundColor Yellow
+        Write-Host "   Установлено: $localZ2  ->  Новая версия: $remoteZ2" -ForegroundColor White
+        Write-Host "============================================================" -ForegroundColor Yellow
+        Write-Host ""
+        if (Read-YesNoStrict "Обновить ядро zapret2 сейчас? [y/n]: ") {
+            [void](Update-Zapret2Core)
+            Wait-Enter
+        }
+    }
 }
 
 # ==============================================================================
@@ -1149,8 +1210,10 @@ function Update-SelfFromGitHub {
     }
 
     Move-Item -LiteralPath $tmpPs1 -Destination (Join-Path $script:RootDir "z2flowPC.ps1") -Force
+    Unblock-File -LiteralPath (Join-Path $script:RootDir "z2flowPC.ps1") -ErrorAction SilentlyContinue
     if (Invoke-DownloadFile -Url "$($script:SELF_REPO_RAW)/z2flowPC.bat?t=$ts" -OutFile $tmpBat -TimeoutSec 15) {
         Move-Item -LiteralPath $tmpBat -Destination (Join-Path $script:RootDir "z2flowPC.bat") -Force
+        Unblock-File -LiteralPath (Join-Path $script:RootDir "z2flowPC.bat") -ErrorAction SilentlyContinue
     }
     Write-Utf8NoBom -Path (Join-Path $script:RootDir "version.txt") -Content ($remoteVer + "`n")
     $script:Settings.CachedSelfLatest = $remoteVer
@@ -3789,7 +3852,7 @@ function Show-MenuService {
 }
 
 function Show-MainMenu {
-    Update-VersionCacheIfStale
+    Invoke-StartupUpdateCheck
     while ($true) {
         Clear-ScreenSafe
         $z2Cur = Get-LocalZapret2Version
