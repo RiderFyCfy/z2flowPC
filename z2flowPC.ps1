@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    z2flowPC v1.3.0 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
+    z2flowPC v1.3.1 — Flowseal + bol-van/zapret2 Windows Manager & Hybrid Builder
     Repository: https://github.com/RiderFyCfy/z2flowPC
 .DESCRIPTION
     Полнофункциональный консольный менеджер zapret2 (winws2.exe) для Windows 10/11
@@ -31,6 +31,7 @@ param(
     [switch]$UpdateFlowseal,
     [switch]$UpdateExclude,
     [switch]$UpdateSelf,
+    [switch]$CleanOthers,
     [switch]$Doctor,
     [switch]$Status,
     [switch]$List,
@@ -55,7 +56,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyCon
 # ==============================================================================
 # CONSTANTS & PATHS
 # ==============================================================================
-$script:Z2FLOWPC_VERSION  = "1.3.0"
+$script:Z2FLOWPC_VERSION  = "1.3.1"
 $script:SELF_REPO_RAW     = "https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main"
 $script:SELF_REPO_URL     = "https://github.com/RiderFyCfy/z2flowPC"
 $script:USER_EXCLUDE_URL  = "https://raw.githubusercontent.com/RiderFyCfy/z2flow/refs/heads/main/zapret-hosts-user-exclude.txt"
@@ -439,6 +440,189 @@ function Enable-TcpTimestamps {
     } catch {}
 }
 
+$script:ForeignZapretCleanedOnce = $false
+
+function Test-IsOwnZ2FlowPath {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $ownNorm = $script:RootDir.TrimEnd('\')
+    return ($Text.IndexOf($ownNorm, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $Text -match 'z2flowPC')
+}
+
+function Find-ForeignZapretItems {
+    # Read-only discovery of competing zapret / Flowseal / GoodbyeDPI services, processes, startup entries & scheduled tasks
+    $found = New-Object System.Collections.Generic.List[object]
+    $knownSvcs = @("zapret", "zapret2", "zapret-discord-youtube", "discordfix_zapret", "winws1", "winws2", "GoodbyeDPI", "gdpi", "byedpi", "ciadpi")
+
+    # 1. Foreign Windows Services
+    try {
+        foreach ($svcKey in (Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services" -ErrorAction SilentlyContinue)) {
+            $sn = $svcKey.PSChildName
+            if ($sn -in @("WinDivert", "WinDivert14")) { continue }
+            $ip = ""
+            try { $ip = [string](Get-ItemProperty -Path $svcKey.PSPath -Name "ImagePath" -ErrorAction SilentlyContinue).ImagePath } catch {}
+            if ($ip -and (Test-IsOwnZ2FlowPath $ip)) { continue }
+            if (($knownSvcs -contains $sn) -or ($ip -and $ip -match '(winws2?\.exe|goodbyedpi\.exe|ciadpi\.exe|zapret-discord-youtube)')) {
+                $found.Add([PSCustomObject]@{ Kind="Service"; Name=$sn; Detail=$ip })
+            }
+        }
+    } catch {}
+
+    # 2. Foreign WinDivert driver loaded from another folder
+    foreach ($drv in @("WinDivert", "WinDivert14")) {
+        $dp = "HKLM:\SYSTEM\CurrentControlSet\Services\$drv"
+        if (Test-Path $dp) {
+            $dip = ""
+            try { $dip = [string](Get-ItemProperty -Path $dp -Name "ImagePath" -ErrorAction SilentlyContinue).ImagePath } catch {}
+            if ($dip -and -not (Test-IsOwnZ2FlowPath $dip)) {
+                $found.Add([PSCustomObject]@{ Kind="Driver"; Name=$drv; Detail=$dip })
+            }
+        }
+    }
+
+    # 3. Running foreign processes
+    foreach ($pn in @("winws2", "winws", "goodbyedpi", "ciadpi")) {
+        foreach ($pr in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
+            $pp = ""
+            try { $pp = [string]$pr.Path } catch {}
+            if ($pp -and (Test-IsOwnZ2FlowPath $pp)) { continue }
+            $found.Add([PSCustomObject]@{ Kind="Process"; Name="$pn.exe"; Detail="PID=$($pr.Id) $pp"; Pid=$pr.Id })
+        }
+    }
+    try {
+        foreach ($cp in @(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue)) {
+            $cl = [string]$cp.CommandLine
+            if ($cl -and $cp.ProcessId -ne $PID -and -not (Test-IsOwnZ2FlowPath $cl) -and $cl -match '(zapret-discord-youtube|general\s*\([^)]*\)\.bat|winws2?\.exe|goodbyedpi)') {
+                $found.Add([PSCustomObject]@{ Kind="Process"; Name="cmd.exe"; Detail="PID=$($cp.ProcessId) $cl"; Pid=$cp.ProcessId })
+            }
+        }
+    } catch {}
+
+    # 4. Registry Run autostart
+    foreach ($rk in @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+    )) {
+        if (-not (Test-Path $rk)) { continue }
+        try {
+            $item = Get-ItemProperty -Path $rk -ErrorAction SilentlyContinue
+            foreach ($prop in $item.PSObject.Properties) {
+                if ($prop.Name -like "PS*") { continue }
+                $val = [string]$prop.Value
+                if ($val -and -not (Test-IsOwnZ2FlowPath $val) -and $val -match '(winws2?\.exe|goodbyedpi\.exe|ciadpi\.exe|zapret-discord-youtube|general\s*\([^)]*\)\.bat)') {
+                    $found.Add([PSCustomObject]@{ Kind="RegRun"; Name=$prop.Name; Detail=$val; RegKey=$rk })
+                }
+            }
+        } catch {}
+    }
+
+    # 5. Startup folders (User + Common)
+    $wsh = $null
+    try { $wsh = New-Object -ComObject WScript.Shell } catch {}
+    foreach ($sd in @([Environment]::GetFolderPath("Startup"), [Environment]::GetFolderPath("CommonStartup"))) {
+        if (-not $sd -or -not (Test-Path -LiteralPath $sd)) { continue }
+        foreach ($sf in @(Get-ChildItem -LiteralPath $sd -File -ErrorAction SilentlyContinue)) {
+            if ($sf.Extension -notin @(".lnk", ".bat", ".cmd", ".vbs")) { continue }
+            $blob = $sf.Name
+            if ($sf.Extension -eq ".lnk" -and $wsh) {
+                try {
+                    $scTmp = $wsh.CreateShortcut($sf.FullName)
+                    $blob += " $($scTmp.TargetPath) $($scTmp.Arguments) $($scTmp.WorkingDirectory)"
+                } catch {}
+            } else {
+                $blob += " " + (Read-TextSafe $sf.FullName)
+            }
+            if (-not (Test-IsOwnZ2FlowPath $blob) -and $blob -match '(winws2?\.exe|goodbyedpi|ciadpi|zapret-discord-youtube|general\s*\([^)]*\)\.bat|\bzapret\b)') {
+                $found.Add([PSCustomObject]@{ Kind="Startup"; Name=$sf.Name; Detail=$sf.FullName })
+            }
+        }
+    }
+
+    # 6. Scheduled Tasks
+    try {
+        foreach ($tk in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+            $actTxt = ($tk.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments) $($_.WorkingDirectory)" }) -join " "
+            $hay = "$($tk.TaskName) $actTxt"
+            if (-not (Test-IsOwnZ2FlowPath $hay) -and $hay -match '(winws2?\.exe|goodbyedpi|ciadpi|zapret-discord-youtube|\bzapret2?\b)') {
+                $found.Add([PSCustomObject]@{ Kind="Task"; Name=$tk.TaskName; Detail=$actTxt; TaskPath=$tk.TaskPath })
+            }
+        }
+    } catch {}
+
+    return ,$found
+}
+
+function Remove-ForeignZapretInstalls {
+    param([switch]$Quiet, [switch]$Force)
+    if (-not $Force -and $script:ForeignZapretCleanedOnce) { return ,@() }
+    if (-not (Test-IsAdmin)) { return ,@() }
+
+    $items = Find-ForeignZapretItems
+    $removed = New-Object System.Collections.Generic.List[string]
+
+    # Step 1: Stop & delete foreign services first so SCM does not respawn them
+    foreach ($it in ($items | Where-Object { $_.Kind -eq "Service" })) {
+        try { & sc.exe stop $it.Name *> $null } catch {}
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 2500) {
+            if ((Get-ServiceStateSafe $it.Name) -in @("STOPPED", "NOT_INSTALLED")) { break }
+            Start-Sleep -Milliseconds 150
+        }
+        try { & sc.exe delete $it.Name *> $null } catch {}
+        $removed.Add("Служба: $($it.Name)")
+    }
+
+    # Step 2: Kill foreign running processes (winws, winws2, goodbyedpi, ciadpi, foreign cmd)
+    foreach ($it in ($items | Where-Object { $_.Kind -eq "Process" })) {
+        try {
+            Stop-Process -Id $it.Pid -Force -ErrorAction SilentlyContinue
+            $removed.Add("Процесс: $($it.Name) (PID $($it.Pid))")
+        } catch {}
+    }
+    if ($removed.Count -gt 0) { Start-Sleep -Milliseconds 250 }
+
+    # Step 3: Unload stale WinDivert driver pointing outside our bin\ folder
+    foreach ($it in ($items | Where-Object { $_.Kind -eq "Driver" })) {
+        try { & sc.exe stop $it.Name *> $null } catch {}
+        Start-Sleep -Milliseconds 250
+        try { & sc.exe delete $it.Name *> $null } catch {}
+        $removed.Add("Драйвер из другой папки: $($it.Name)")
+    }
+
+    # Step 4: Remove Registry Run autostart entries
+    foreach ($it in ($items | Where-Object { $_.Kind -eq "RegRun" })) {
+        try {
+            Remove-ItemProperty -Path $it.RegKey -Name $it.Name -ErrorAction SilentlyContinue
+            $removed.Add("Автозапуск реестра: $($it.Name)")
+        } catch {}
+    }
+
+    # Step 5: Remove Startup folder shortcuts / scripts
+    foreach ($it in ($items | Where-Object { $_.Kind -eq "Startup" })) {
+        try {
+            Remove-Item -LiteralPath $it.Detail -Force -ErrorAction SilentlyContinue
+            $removed.Add("Автозагрузка Startup: $($it.Name)")
+        } catch {}
+    }
+
+    # Step 6: Remove Scheduled Tasks
+    foreach ($it in ($items | Where-Object { $_.Kind -eq "Task" })) {
+        try {
+            Stop-ScheduledTask -TaskName $it.Name -TaskPath $it.TaskPath -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $it.Name -TaskPath $it.TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+            $removed.Add("Планировщик задач: $($it.Name)")
+        } catch {}
+    }
+
+    $script:ForeignZapretCleanedOnce = $true
+    if (-not $Quiet -and $removed.Count -gt 0) {
+        Write-Host "[*] Отключены и убраны из автозапуска другие сборки zapret / GoodbyeDPI:" -ForegroundColor Yellow
+        foreach ($r in $removed) { Write-Host "    - $r" -ForegroundColor DarkYellow }
+    }
+    return ,$removed
+}
+
 function Stop-AllZapret {
     param([switch]$RemoveService, [switch]$RemoveDriver)
     $svcState = Get-ServiceStateSafe $script:SERVICE_NAME
@@ -454,7 +638,7 @@ function Stop-AllZapret {
         }
     }
 
-    foreach ($pname in @("winws2", "winws")) {
+    foreach ($pname in @("winws2", "winws", "goodbyedpi", "ciadpi")) {
         $procs = Get-Process -Name $pname -ErrorAction SilentlyContinue
         if ($procs) {
             foreach ($p in $procs) {
@@ -1455,6 +1639,7 @@ function Start-Winws2Temporary {
     $tokens = Convert-BatToWinws2Args -StratName $StratName
     if ($null -eq $tokens -or $tokens.Count -lt 5) { return $false }
 
+    [void](Remove-ForeignZapretInstalls)
     Stop-AllZapret
     Enable-TcpTimestamps
 
@@ -1487,6 +1672,7 @@ function Apply-Strategy {
 
     $argLine = ($tokens | ForEach-Object { Format-Winws2Token $_ }) -join " "
     Write-Utf8NoBom -Path $script:ActiveArgsFile -Content ($argLine + "`n")
+    [void](Remove-ForeignZapretInstalls -Force -Quiet:$Quiet)
     Enable-TcpTimestamps
 
     $mode = if ($ModeOverride) { $ModeOverride } else { $script:Settings.RunMode }
@@ -1536,7 +1722,7 @@ function Apply-Strategy {
         return $true
     } else {
         if (-not $Quiet) {
-            Write-Host "[!] Служба zapret не запустилась на '$StratName'. Включите Debug-лог (п.4 -> п.7) для просмотра причины." -ForegroundColor Red
+            Write-Host "[!] Служба zapret не запустилась на '$StratName'. Включите Debug-лог (п.5 -> п.9) для просмотра причины." -ForegroundColor Red
         }
         return $false
     }
@@ -2253,7 +2439,7 @@ function Invoke-SystemDiagnostics {
     if (Test-Zapret2CoreInstalled) {
         Write-Host "   [OK] winws2.exe ($z2Ver), WinDivert64.sys, WinDivert.dll, cygwin1.dll, core Lua" -ForegroundColor Green
     } else {
-        Write-Host "   [X] Не хватает файлов ядра zapret2 — выполните обновление ядра (п.6 -> п.1)" -ForegroundColor Red
+        Write-Host "   [X] Не хватает файлов ядра zapret2 — выполните обновление ядра (п.7 -> п.1)" -ForegroundColor Red
     }
     Write-Host "   Служба zapret: $(Get-ServiceStateSafe $script:SERVICE_NAME) | Процесс winws2.exe: $(if(Test-Winws2Running){'ЗАПУЩЕН'}else{'НЕ ЗАПУЩЕН'}) | WinDivert: $(Get-ServiceStateSafe 'WinDivert')"
 
@@ -2316,25 +2502,24 @@ function Invoke-SystemDiagnostics {
         }
     }
 
-    # 6. Conflicting services & software
-    Write-Host "`n4. Проверка конфликтующих служб и ПО:" -ForegroundColor White
+    # 6. Conflicting services, startup entries, scheduled tasks & software
+    Write-Host "`n4. Проверка конфликтующих сборок zapret, служб и ПО:" -ForegroundColor White
     $allSvcs = @(Get-Service -ErrorAction SilentlyContinue)
-    $conflictNames = @("GoodbyeDPI", "discordfix_zapret", "winws1", "winws2")
-    $foundConflicts = @($allSvcs | Where-Object { $conflictNames -contains $_.Name })
-    if ($foundConflicts.Count -gt 0) {
-        Write-Host ("   [X] Найдены конфликтующие службы обхода: " + (($foundConflicts | ForEach-Object { $_.Name }) -join ", ")) -ForegroundColor Red
+    $foreignItems = Find-ForeignZapretItems
+    if ($foreignItems.Count -gt 0) {
+        Write-Host "   [X] Найдены сторонние сборки zapret / GoodbyeDPI ($($foreignItems.Count) шт.):" -ForegroundColor Red
+        foreach ($fi in $foreignItems) {
+            Write-Host ("       • [{0}] {1} ({2})" -f $fi.Kind, $fi.Name, $fi.Detail) -ForegroundColor Yellow
+        }
         if ($Interactive -and (Test-IsAdmin)) {
-            $yn = Read-Trimmed "   Удалить конфликтующие службы сейчас? [y/N]: "
-            if (Test-IsYes $yn) {
-                foreach ($cs in $foundConflicts) {
-                    & sc.exe stop $cs.Name *> $null
-                    & sc.exe delete $cs.Name *> $null
-                    Write-Host "   [OK] Удалена служба $($cs.Name)" -ForegroundColor Green
-                }
+            $yn = Read-Trimmed "   Закрыть их и удалить из автозапуска сейчас? [Y/n]: "
+            if (-not (Test-IsNo $yn)) {
+                [void](Remove-ForeignZapretInstalls -Force)
+                Write-Host "   [OK] Сторонние сборки отключены и удалены из автозапуска." -ForegroundColor Green
             }
         }
     } else {
-        Write-Host "   [OK] Конфликтующих служб обхода (GoodbyeDPI/winws1) нет" -ForegroundColor Green
+        Write-Host "   [OK] Сторонних сборок zapret / GoodbyeDPI в процессах и автозапуске нет" -ForegroundColor Green
     }
 
     foreach ($chk in @(
@@ -2663,6 +2848,7 @@ function Invoke-AutoSetup {
     Clear-ScreenSafe
     if (-not (Assert-Admin "автоматической настройки")) { return }
     Write-Host "=== АВТОНАСТРОЙКА Z2FLOWPC В 1 КЛИК (ГИБРИД + YOUTUBE + DISCORD + STEAM) ===`n" -ForegroundColor Cyan
+    [void](Remove-ForeignZapretInstalls -Force)
 
     Write-Host "[1/6] Проверяю и обновляю ядро zapret2 (bol-van/zapret2)..." -ForegroundColor Cyan
     $localZ2 = Get-LocalZapret2Version
@@ -2858,6 +3044,7 @@ function Show-MenuBenchmark {
     $applied = $false
 
     Clear-ScreenSafe
+    [void](Remove-ForeignZapretInstalls -Force)
     try {
         $sorted = Invoke-BenchBatch -StratList $list
         Write-Host "`n=== РЕЙТИНГ СТРАТЕГИЙ (ЛУЧШИЕ СВЕРХУ) ===" -ForegroundColor Cyan
@@ -2918,6 +3105,7 @@ function Show-MenuHybridBuilder {
     $wasRun = Test-Winws2Running
     $applied = $false
     Clear-ScreenSafe
+    [void](Remove-ForeignZapretInstalls -Force)
     try {
         $sorted = Invoke-BenchBatch -StratList $list
         $applied = Invoke-AssembleAndTestHybrid -SortedResults $sorted
@@ -3697,6 +3885,7 @@ z2flowPC v$($script:Z2FLOWPC_VERSION) — Flowseal + bol-van/zapret2 Windows Man
   z2flowPC.bat -UpdateFlowseal              Обновить стратегии, листы, фейки и Lua Flowseal
   z2flowPC.bat -UpdateExclude               Обновить список исключений с GitHub
   z2flowPC.bat -UpdateSelf                  Обновить z2flowPC с GitHub
+  z2flowPC.bat -CleanOthers                 Закрыть другие сборки zapret/GoodbyeDPI и убрать их из автозапуска
   z2flowPC.bat -Doctor                      Диагностика системы, служб и конфликтов
   z2flowPC.bat -Restart | -Stop | -Remove   Управление службой zapret и драйвером WinDivert
   z2flowPC.bat -Help                        Показать эту справку
@@ -3750,6 +3939,12 @@ if ($UpdateZapret2)  { if (Update-Zapret2Core) { exit 0 } else { exit 1 } }
 if ($UpdateFlowseal) { if (Update-FlowsealAssets) { Invoke-SilentReapply; exit 0 } else { exit 1 } }
 if ($UpdateExclude)  { if (Update-ExcludeFromRepo) { Invoke-SilentReapply; exit 0 } else { exit 1 } }
 if ($UpdateSelf)     { if (Update-SelfFromGitHub) { exit 0 } else { exit 1 } }
+if ($CleanOthers)    {
+    if (-not (Assert-Admin "очистки других сборок zapret")) { exit 1 }
+    $r = Remove-ForeignZapretInstalls -Force
+    if ($r.Count -eq 0) { Write-Host "[OK] Других сборок zapret / GoodbyeDPI не найдено." -ForegroundColor Green }
+    exit 0
+}
 if ($Doctor)         { Invoke-SystemDiagnostics; exit 0 }
 if ($List)           { Get-SortedStrategies | ForEach-Object { Write-Output $_ }; exit 0 }
 if ($Stop)           { if (Assert-Admin "остановки") { Stop-AllZapret; Write-Host "[OK] Остановлено." -ForegroundColor Green; exit 0 } else { exit 1 } }

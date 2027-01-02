@@ -1,4 +1,4 @@
-# z2flowPC v1.3.0 — Flowseal + bol-van/zapret2 Manager для Windows
+# z2flowPC v1.3.1 — Flowseal + bol-van/zapret2 Manager для Windows
 
 Консольный менеджер, конструктор гибридных стратегий и автообновлятор ядра [bol-van/zapret2](https://github.com/bol-van/zapret2) (`winws2.exe`) с полной поддержкой стратегий, списков, фейков и Lua-скриптов [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) для Windows 10/11 (x64).
 
@@ -45,6 +45,10 @@ irm https://raw.githubusercontent.com/RiderFyCfy/z2flowPC/main/install.ps1 | iex
 ---
 
 ## Ключевые возможности
+
+### Автоочистка других сборок zapret / GoodbyeDPI (`v1.3.1`)
+- При установке (`install.ps1`), автонастройке (`-Auto`), тестах и применении стратегии `z2flowPC` автоматически закрывает сторонние процессы (`winws.exe`, `winws2.exe`, `goodbyedpi.exe`, `ciadpi.exe` и окна `.bat` из других папок вроде `zapret-discord-youtube-*`) и убирает их из автозапуска (службы Windows, `HKCU/HKLM Run`, папки `Startup`, Планировщик задач, а также зависший драйвер `WinDivert` из чужой папки), не удаляя сами файлы пользователя.
+- Также доступна ручная команда `z2flowPC.bat -CleanOthers` и проверка в `-Doctor`.
 
 ### Автопроверка флагов провайдера (`:ip_id=zero` и `wssize`) перед обрезкой (`v1.3.0`)
 - Скрипт **не режет `:ip_id=zero` вслепую**: сначала запускает живой A/B-тест (с `:ip_id=zero` vs без него на `YouTube`, живом `*.googlevideo.com`, `Discord` и `PortWatch`) и тест `wssize` (`-ProbeFlags` / `п. 5 -> п. 5`).
@@ -113,6 +117,7 @@ z2flowPC.bat -UpdateZapret2               # Обновить ядро zapret2 (w
 z2flowPC.bat -UpdateFlowseal              # Обновить стратегии, листы, фейки и Lua Flowseal
 z2flowPC.bat -UpdateExclude               # Обновить список исключений с GitHub
 z2flowPC.bat -UpdateSelf                  # Обновить сам z2flowPC с GitHub
+z2flowPC.bat -CleanOthers                 # Закрыть другие сборки zapret/GoodbyeDPI и убрать из автозапуска
 z2flowPC.bat -Doctor                      # Диагностика ПК и конфликтов
 z2flowPC.bat -Restart                     # Перезапустить службу zapret
 z2flowPC.bat -Stop                        # Остановить службу и winws2.exe
